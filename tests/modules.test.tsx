@@ -191,7 +191,7 @@ describe("Doble X Manager — Módulos Fase 2/3", () => {
 
     // Macros stays Phase 4 placeholder
     fireEvent.click(screen.getByRole("button", { name: /^Macros/i }));
-    expect(await screen.findByText(/Fase 4/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Planificado para Fase 4/i)).toBeInTheDocument();
   });
 
   it("abre el modal de confirmación de cierre cuando llega CloseRequested", async () => {
