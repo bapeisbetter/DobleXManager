@@ -884,6 +884,74 @@ pub fn update_account_metadata(
         .ok_or_else(|| AppError::NotFound("Cuenta no encontrada".into()))
 }
 
+pub fn update_account(
+    conn: &Connection,
+    id: &str,
+    display_name: Option<&str>,
+    group_id: Option<&str>,
+    status: Option<&str>,
+    notes: Option<&str>,
+) -> Result<AccountRecord, AppError> {
+    let existing = query_account_by_id(conn, id)?
+        .ok_or_else(|| AppError::NotFound("Cuenta no encontrada".into()))?;
+
+    let clean_display = match display_name {
+        Some(value) => clean_optional_text(Some(value), 64),
+        None => existing.display_name,
+    };
+    let clean_group = match group_id {
+        Some(value) => clean_optional_text(Some(value), 64),
+        None => existing.group_id,
+    };
+    let clean_notes = match notes {
+        Some(value) => clean_optional_text(Some(value), 300),
+        None => existing.notes,
+    };
+    let clean_status = match status {
+        Some(value) => match value.trim() {
+            "verified" | "expired" | "locked" | "idle" => value.trim().to_string(),
+            _ => {
+                return Err(AppError::Validation(
+                    "Estado de cuenta inválido; use verified, expired, locked o idle".into(),
+                ))
+            }
+        },
+        None => existing.status,
+    };
+    let now = Utc::now().to_rfc3339();
+    let verified_ts = if clean_status == "verified" {
+        Some(now.as_str())
+    } else {
+        None
+    };
+
+    let changed = conn.execute(
+        "UPDATE accounts
+         SET display_name = ?1,
+             group_id = ?2,
+             status = ?3,
+             notes = ?4,
+             last_verified_at = COALESCE(?5, last_verified_at),
+             updated_at = ?6
+         WHERE id = ?7",
+        params![
+            &clean_display,
+            &clean_group,
+            &clean_status,
+            &clean_notes,
+            verified_ts,
+            &now,
+            id.trim()
+        ],
+    )?;
+    if changed == 0 {
+        return Err(AppError::NotFound("Cuenta no encontrada".into()));
+    }
+
+    query_account_by_id(conn, id)?
+        .ok_or_else(|| AppError::NotFound("Cuenta no encontrada".into()))
+}
+
 pub fn update_account_verification(
     conn: &Connection,
     id: &str,

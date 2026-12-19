@@ -378,7 +378,6 @@ pub async fn list_workspace_profiles(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 pub async fn create_workspace_profile(
     app: AppHandle,
     state: State<'_, AppState>,

@@ -254,6 +254,18 @@ impl Database {
         repository::update_account_metadata(&conn, id, group_id, notes)
     }
 
+    pub fn update_account(
+        &self,
+        id: &str,
+        display_name: Option<&str>,
+        group_id: Option<&str>,
+        status: Option<&str>,
+        notes: Option<&str>,
+    ) -> Result<AccountRecord, AppError> {
+        let conn = self.lock_conn()?;
+        repository::update_account(&conn, id, display_name, group_id, status, notes)
+    }
+
     pub fn update_account_verification(
         &self,
         id: &str,
@@ -372,6 +384,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::Database;
+    use crate::database::migrations::DEFAULT_PREFERENCES;
 
     #[test]
     fn initializes_schema_and_default_preferences() {
@@ -383,7 +396,15 @@ mod tests {
         assert_eq!(counts.private_servers, 0);
 
         let prefs = db.get_preferences().expect("preferences query should succeed");
-        assert_eq!(prefs.len(), 4);
+        assert_eq!(prefs.len(), DEFAULT_PREFERENCES.len());
+        for (key, value) in DEFAULT_PREFERENCES {
+            let preference = prefs.iter().find(|preference| preference.key == *key);
+            assert_eq!(
+                preference.map(|preference| preference.value.as_str()),
+                Some(*value),
+                "missing or incorrect default preference: {key}",
+            );
+        }
     }
 
     #[test]

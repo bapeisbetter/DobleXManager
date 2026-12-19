@@ -202,9 +202,12 @@ pub async fn delete_account(
             .map(|a| a.username.clone())
             .unwrap_or_else(|| id.clone());
 
-        let deleted = db.delete_account(&id)?;
-        if let Some(ref cr) = cred_ref {
-            let _ = vault.delete_secret(cr);
+        let deleted_ref = db.delete_account(&id)?;
+        let deleted = true;
+        if let Some(cr) = deleted_ref {
+            let _ = vault.delete_secret(&cr);
+        } else if let Some(cr) = cred_ref {
+            let _ = vault.delete_secret(&cr);
         }
 
         let entry = if deleted {
@@ -282,11 +285,12 @@ pub async fn bulk_delete_accounts(
         let mut count = 0usize;
         for id in &account_ids {
             if let Some(acc) = db.get_account_by_id(id)? {
-                if let Some(ref cr) = acc.credential_ref {
-                    let _ = vault.delete_secret(cr);
-                }
-                if db.delete_account(id)? {
-                    count += 1;
+                let deleted_ref = db.delete_account(id)?;
+                count += 1;
+                if let Some(cr) = deleted_ref {
+                    let _ = vault.delete_secret(&cr);
+                } else if let Some(cr) = acc.credential_ref {
+                    let _ = vault.delete_secret(&cr);
                 }
             }
         }
