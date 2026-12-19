@@ -1,6 +1,6 @@
 import React from "react";
 
-export type BadgeVariant = "neutral" | "accent" | "success" | "warning" | "danger";
+export type BadgeVariant = "neutral" | "accent" | "info" | "success" | "warning" | "danger";
 
 export interface BadgeProps {
   children: React.ReactNode;

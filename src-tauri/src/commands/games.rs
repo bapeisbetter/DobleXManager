@@ -3,7 +3,7 @@ use tauri::{AppHandle, State};
 use crate::database::{GameRecord, PrivateServerRecord};
 use crate::errors::AppError;
 use crate::events::emit_activity_logged;
-use crate::modules::roblox_api::{RobloxGameDetails, RobloxGameSearchItem, RobloxServerPage};
+use crate::modules::roblox_api::{PublicServerInfo, RobloxGameInfo};
 use crate::AppState;
 
 #[tauri::command]
@@ -18,7 +18,7 @@ pub async fn list_games(state: State<'_, AppState>) -> Result<Vec<GameRecord>, A
 pub async fn lookup_roblox_game(
     state: State<'_, AppState>,
     place_id: i64,
-) -> Result<RobloxGameDetails, AppError> {
+) -> Result<RobloxGameInfo, AppError> {
     state.roblox_api.lookup_game_by_place_id(place_id).await
 }
 
@@ -26,20 +26,19 @@ pub async fn lookup_roblox_game(
 pub async fn search_roblox_games(
     state: State<'_, AppState>,
     query: String,
-) -> Result<Vec<RobloxGameSearchItem>, AppError> {
-    state.roblox_api.search_games(&query, None).await
+) -> Result<Vec<RobloxGameInfo>, AppError> {
+    state.roblox_api.search_games(&query).await
 }
 
 #[tauri::command]
 pub async fn list_game_public_servers(
     state: State<'_, AppState>,
     place_id: i64,
-    ascending: Option<bool>,
-    cursor: Option<String>,
-) -> Result<RobloxServerPage, AppError> {
+    limit: Option<u32>,
+) -> Result<Vec<PublicServerInfo>, AppError> {
     state
         .roblox_api
-        .list_public_servers(place_id, None, ascending.unwrap_or(false), cursor.as_deref())
+        .list_public_servers(place_id, limit.unwrap_or(25))
         .await
 }
 
@@ -60,7 +59,9 @@ pub async fn create_game(
     if final_name.is_empty() {
         if let Ok(details) = state.roblox_api.lookup_game_by_place_id(place_id).await {
             final_name = details.name;
-            final_uni = Some(details.universe_id);
+            if final_uni.is_none() {
+                final_uni = details.universe_id;
+            }
             if final_thumb.is_none() {
                 final_thumb = details.thumbnail_url;
             }

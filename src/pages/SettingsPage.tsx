@@ -1,221 +1,419 @@
-import React, { useMemo, useState } from "react";
-import { ShieldCheck } from "lucide-react";
-import { Badge, Button, Card, CardBody, CardHeader, Dropdown, Input } from "@/components";
-import { useAppStore } from "@/hooks/useAppStore";
+import React, { useState } from "react";
+import {
+  Bell,
+  Database,
+  Gauge,
+  HardDrive,
+  Palette,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sliders,
+} from "lucide-react";
+import { Badge, Button, Card, CardBody, CardHeader } from "@/components";
+import { useAppShell, useSettings } from "@/hooks/useAppStore";
 
-const POLL_INTERVAL_OPTIONS = [
-  { value: "3000", label: "3 segundos" },
-  { value: "5000", label: "5 segundos (Recomendado)" },
-  { value: "10000", label: "10 segundos" },
-  { value: "30000", label: "30 segundos" },
+type SettingsTab =
+  | "general"
+  | "appearance"
+  | "monitoring"
+  | "performance"
+  | "notifications"
+  | "storage"
+  | "security"
+  | "updates";
+
+const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
+  { id: "general", label: "General", icon: <Sliders size={14} /> },
+  { id: "appearance", label: "Apariencia", icon: <Palette size={14} /> },
+  { id: "monitoring", label: "Monitorización", icon: <Gauge size={14} /> },
+  { id: "performance", label: "Rendimiento", icon: <HardDrive size={14} /> },
+  { id: "notifications", label: "Notificaciones", icon: <Bell size={14} /> },
+  { id: "storage", label: "Almacenamiento", icon: <Database size={14} /> },
+  { id: "security", label: "Seguridad", icon: <ShieldCheck size={14} /> },
+  { id: "updates", label: "Actualizaciones", icon: <RefreshCw size={14} /> },
 ];
 
-function validateRetentionLimit(value: string): string | undefined {
-  const trimmed = value.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    return "Ingresa un número entero entre 50 y 2000.";
-  }
-  const parsed = Number.parseInt(trimmed, 10);
-  if (parsed < 50 || parsed > 2000) {
-    return "El límite debe estar entre 50 y 2000 registros.";
-  }
-  return undefined;
-}
-
 export const SettingsPage: React.FC = () => {
-  const { preferences, systemInfo, backendMode, updatePreference } = useAppStore();
+  const { systemInfo } = useAppShell();
+  const {
+    getPref,
+    autoScanEnabled,
+    pollIntervalMs,
+    idleIntervalMs,
+    pauseWhenMinimized,
+    historyLimit,
+    confirmOnClose,
+    notificationsEnabled,
+    density,
+    updatePreference,
+    resetPreferences,
+    createBackup,
+  } = useSettings();
 
-  const prefMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const pref of preferences) {
-      map[pref.key] = pref.value;
-    }
-    return map;
-  }, [preferences]);
+  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [lastBackupPath, setLastBackupPath] = useState<string | null>(null);
 
-  const savedRetention = prefMap.log_retention_limit ?? "250";
-  const [retentionDraft, setRetentionDraft] = useState<string | null>(null);
-  const [isSavingRetention, setIsSavingRetention] = useState(false);
-
-  const currentRetention = retentionDraft ?? savedRetention;
-  const retentionError = validateRetentionLimit(currentRetention);
-  const isRetentionUnchanged = currentRetention.trim() === savedRetention;
-
-  const pollInterval = prefMap.process_poll_interval_ms ?? "5000";
-  const autoScan = (prefMap.auto_scan_processes ?? "true") === "true";
-  const confirmClose = (prefMap.confirm_on_close ?? "true") === "true";
-
-  const handleSaveRetention = async () => {
-    if (retentionError || isRetentionUnchanged || isSavingRetention) return;
-    setIsSavingRetention(true);
-    try {
-      const ok = await updatePreference("log_retention_limit", currentRetention.trim());
-      if (ok) {
-        setRetentionDraft(null);
-      }
-    } finally {
-      setIsSavingRetention(false);
-    }
+  const handleBackup = async () => {
+    const path = await createBackup();
+    if (path) setLastBackupPath(path);
   };
 
   return (
-    <div className="dx-settings-grid">
-      <Card>
-        <CardHeader
-          title="Preferencias de Fase 1"
-          subtitle="Configuración persistente validada por el backend Rust en SQLite"
-        />
-        <CardBody>
-          <div className="dx-setting-row">
-            <div className="dx-setting-row__info">
-              <span className="dx-setting-row__title">Intervalo de escaneo de procesos</span>
-              <span className="dx-setting-row__desc">
-                Frecuencia activa del polling de procesos RobloxPlayerBeta.exe en modo escritorio.
-              </span>
-            </div>
-            <div className="dx-setting-row__control">
-              <Dropdown
-                ariaLabel="Intervalo de escaneo de procesos"
-                options={POLL_INTERVAL_OPTIONS}
-                value={pollInterval}
-                onChange={(val) => void updatePreference("process_poll_interval_ms", val)}
-              />
-            </div>
-          </div>
+    <div className="dx-page-stack">
+      <div className="dx-toolbar">
+        <div className="dx-settings-tabs" role="tablist" aria-label="Categorías de configuración">
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`dx-tab-btn ${activeTab === tab.id ? "dx-tab-btn--active" : ""}`.trim()}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </div>
 
-          <div className="dx-setting-row">
-            <div className="dx-setting-row__info">
-              <span className="dx-setting-row__title">Escaneo automático al iniciar</span>
-              <span className="dx-setting-row__desc">
-                Controla el escaneo inicial y el polling periódico de instancias activas.
-              </span>
-            </div>
-            <div className="dx-setting-row__control">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autoScan}
-                aria-label="Escaneo automático al iniciar"
-                className={`dx-toggle ${autoScan ? "dx-toggle--on" : ""}`.trim()}
-                onClick={() =>
-                  void updatePreference("auto_scan_processes", autoScan ? "false" : "true")
-                }
-              >
-                <span className="dx-toggle__thumb" />
-              </button>
-            </div>
-          </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          leftIcon={<RotateCcw size={13} />}
+          onClick={() => void resetPreferences()}
+        >
+          Restaurar por defecto
+        </Button>
+      </div>
 
-          <div className="dx-setting-row">
-            <div className="dx-setting-row__info">
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span className="dx-setting-row__title">Confirmar al cerrar la aplicación</span>
-                <Badge variant="success">Activo (CloseRequested)</Badge>
+      {activeTab === "general" && (
+        <Card>
+          <CardHeader title="General" subtitle="Comportamiento principal e idioma" />
+          <CardBody>
+            <div className="dx-settings-list">
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Idioma de interfaz</strong>
+                  <div className="dx-cell-sub">Idioma persistido en preferencias locales.</div>
+                </div>
+                <select
+                  aria-label="Idioma"
+                  className="dx-select"
+                  value={getPref("language", "es")}
+                  onChange={(e) => void updatePreference("language", e.target.value)}
+                >
+                  <option value="es">Español</option>
+                  <option value="en">English</option>
+                </select>
               </div>
-              <span className="dx-setting-row__desc">
-                Intercepta el cierre de la ventana principal cuando existen instancias de Roblox
-                supervisadas activas, permitiendo elegir si cerrarlas o mantenerlas abiertas.
-              </span>
-            </div>
-            <div className="dx-setting-row__control">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={confirmClose}
-                aria-label="Confirmar al cerrar la aplicación"
-                className={`dx-toggle ${confirmClose ? "dx-toggle--on" : ""}`.trim()}
-                onClick={() =>
-                  void updatePreference("confirm_on_close", confirmClose ? "false" : "true")
-                }
-              >
-                <span className="dx-toggle__thumb" />
-              </button>
-            </div>
-          </div>
-
-          <div className="dx-setting-row">
-            <div className="dx-setting-row__info">
-              <span className="dx-setting-row__title">Retención máxima de registros</span>
-              <span className="dx-setting-row__desc">
-                Número máximo de eventos conservados en SQLite (entre 50 y 2000).
-              </span>
-            </div>
-            <div className="dx-setting-row__control" style={{ alignItems: "flex-start" }}>
-              <div style={{ width: 160 }}>
-                <Input
-                  type="number"
-                  min={50}
-                  max={2000}
-                  value={currentRetention}
-                  error={retentionError}
-                  onChange={(e) => setRetentionDraft(e.target.value)}
-                  aria-label="Retención máxima de registros"
-                />
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Confirmar al cerrar con procesos activos</strong>
+                  <div className="dx-cell-sub">
+                    Muestra un diálogo de confirmación si existen ventanas de Roblox abiertas.
+                  </div>
+                </div>
+                <Button
+                  variant={confirmOnClose ? "primary" : "secondary"}
+                  size="sm"
+                  onClick={() =>
+                    void updatePreference("confirm_on_close", confirmOnClose ? "false" : "true")
+                  }
+                >
+                  {confirmOnClose ? "Activado" : "Desactivado"}
+                </Button>
               </div>
-              <Button
-                variant="primary"
-                size="sm"
-                loading={isSavingRetention}
-                disabled={Boolean(retentionError) || isRetentionUnchanged || isSavingRetention}
-                onClick={() => void handleSaveRetention()}
-              >
-                Guardar
-              </Button>
             </div>
-          </div>
-        </CardBody>
-      </Card>
+          </CardBody>
+        </Card>
+      )}
 
-      <Card>
-        <CardHeader
-          title="Diagnóstico y seguridad"
-          subtitle="Estado del entorno local y controles aplicados"
-          action={
-            <Badge variant="accent">
-              <ShieldCheck size={12} aria-hidden="true" /> Privilegio mínimo
-            </Badge>
-          }
-        />
-        <CardBody>
-          <div className="dx-status-list">
-            <div className="dx-status-row">
-              <span className="dx-status-row__label">Versión</span>
-              <span className="dx-status-row__value">
-                {systemInfo?.appVersion ?? "0.2.0"} ({systemInfo?.phase ?? "Fase 2/3"})
-              </span>
+      {activeTab === "appearance" && (
+        <Card>
+          <CardHeader title="Apariencia" subtitle="Tema visual y densidad de controles" />
+          <CardBody>
+            <div className="dx-settings-list">
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Tema visual</strong>
+                  <div className="dx-cell-sub">Paleta modular oscura de DobleXManager.</div>
+                </div>
+                <select
+                  aria-label="Tema"
+                  className="dx-select"
+                  value={getPref("theme", "dark")}
+                  onChange={(e) => void updatePreference("theme", e.target.value)}
+                >
+                  <option value="dark">Oscuro (#09090D / #8B35E8)</option>
+                  <option value="system">Sistema</option>
+                </select>
+              </div>
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Densidad de interfaz</strong>
+                  <div className="dx-cell-sub">Ajusta el espaciado en tablas y tarjetas.</div>
+                </div>
+                <select
+                  aria-label="Densidad"
+                  className="dx-select"
+                  value={density}
+                  onChange={(e) => void updatePreference("density", e.target.value)}
+                >
+                  <option value="comfortable">Cómoda</option>
+                  <option value="compact">Compacta</option>
+                </select>
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      )}
+
+      {activeTab === "monitoring" && (
+        <Card>
+          <CardHeader title="Monitorización" subtitle="Intervalos del motor centralizado" />
+          <CardBody>
+            <div className="dx-settings-list">
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Escaneo automático de procesos</strong>
+                  <div className="dx-cell-sub">Escaneo único por ciclo en segundo plano.</div>
+                </div>
+                <Button
+                  variant={autoScanEnabled ? "primary" : "secondary"}
+                  size="sm"
+                  onClick={() =>
+                    void updatePreference(
+                      "auto_scan_processes",
+                      autoScanEnabled ? "false" : "true",
+                    )
+                  }
+                >
+                  {autoScanEnabled ? "Activado" : "Desactivado"}
+                </Button>
+              </div>
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Intervalo activo (ms)</strong>
+                </div>
+                <select
+                  className="dx-select"
+                  value={String(pollIntervalMs)}
+                  onChange={(e) => void updatePreference("process_poll_interval_ms", e.target.value)}
+                >
+                  <option value="2000">2000 ms</option>
+                  <option value="3000">3000 ms</option>
+                  <option value="5000">5000 ms</option>
+                  <option value="10000">10000 ms</option>
+                </select>
+              </div>
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Intervalo en segundo plano / Idle (ms)</strong>
+                </div>
+                <select
+                  className="dx-select"
+                  value={String(idleIntervalMs)}
+                  onChange={(e) => void updatePreference("process_idle_interval_ms", e.target.value)}
+                >
+                  <option value="8000">8000 ms</option>
+                  <option value="12000">12000 ms</option>
+                  <option value="20000">20000 ms</option>
+                  <option value="30000">30000 ms</option>
+                </select>
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      )}
+
+      {activeTab === "performance" && (
+        <Card>
+          <CardHeader title="Rendimiento" subtitle="Ahorro de CPU y memoria propia" />
+          <CardBody>
+            <div className="dx-settings-list">
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Pausar escaneo al minimizar</strong>
+                  <div className="dx-cell-sub">Suspende el polling cuando la app no está visible.</div>
+                </div>
+                <Button
+                  variant={pauseWhenMinimized ? "primary" : "secondary"}
+                  size="sm"
+                  onClick={() =>
+                    void updatePreference(
+                      "pause_when_minimized",
+                      pauseWhenMinimized ? "false" : "true",
+                    )
+                  }
+                >
+                  {pauseWhenMinimized ? "Activado" : "Desactivado"}
+                </Button>
+              </div>
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Límite de historial de métricas</strong>
+                </div>
+                <select
+                  className="dx-select"
+                  value={String(historyLimit)}
+                  onChange={(e) => void updatePreference("metrics_history_limit", e.target.value)}
+                >
+                  <option value="60">60 muestras</option>
+                  <option value="120">120 muestras</option>
+                  <option value="240">240 muestras</option>
+                  <option value="360">360 muestras</option>
+                </select>
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      )}
+
+      {activeTab === "notifications" && (
+        <Card>
+          <CardHeader title="Notificaciones" subtitle="Deduplicación automática de avisos" />
+          <CardBody>
+            <div className="dx-settings-list">
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Notificaciones en interfaz</strong>
+                </div>
+                <Button
+                  variant={notificationsEnabled ? "primary" : "secondary"}
+                  size="sm"
+                  onClick={() =>
+                    void updatePreference(
+                      "notifications_enabled",
+                      notificationsEnabled ? "false" : "true",
+                    )
+                  }
+                >
+                  {notificationsEnabled ? "Activadas" : "Desactivadas"}
+                </Button>
+              </div>
+              <div className="dx-setting-row">
+                <div>
+                  <strong>Notificar cambios de procesos</strong>
+                </div>
+                <Button
+                  variant={getPref("notify_process_changes", "true") !== "false" ? "primary" : "secondary"}
+                  size="sm"
+                  onClick={() =>
+                    void updatePreference(
+                      "notify_process_changes",
+                      getPref("notify_process_changes", "true") !== "false" ? "false" : "true",
+                    )
+                  }
+                >
+                  {getPref("notify_process_changes", "true") !== "false" ? "Activado" : "Desactivado"}
+                </Button>
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      )}
+
+      {activeTab === "storage" && (
+        <Card>
+          <CardHeader
+            title="Almacenamiento SQLite"
+            subtitle={`Esquema v${systemInfo?.schemaVersion ?? 3} · Modo WAL + Foreign Keys`}
+          />
+          <CardBody>
+            <div className="dx-meta-list" style={{ marginBottom: 14 }}>
+              <div className="dx-meta-row">
+                <span>Ruta de base de datos</span>
+                <span className="dx-cell-path">{systemInfo?.databasePath ?? "—"}</span>
+              </div>
+              <div className="dx-meta-row">
+                <span>Retención de logs (días)</span>
+                <select
+                  className="dx-select"
+                  value={getPref("log_retention_days", "30")}
+                  onChange={(e) => void updatePreference("log_retention_days", e.target.value)}
+                >
+                  <option value="7">7 días</option>
+                  <option value="14">14 días</option>
+                  <option value="30">30 días</option>
+                  <option value="90">90 días</option>
+                </select>
+              </div>
             </div>
 
-            <div className="dx-status-row">
-              <span className="dx-status-row__label">Modo de ejecución</span>
-              <Badge variant={backendMode === "tauri" ? "success" : "warning"}>
-                {backendMode === "tauri" ? "Escritorio Tauri 2" : "Vista previa web"}
+            <Button variant="primary" size="sm" leftIcon={<Database size={14} />} onClick={() => void handleBackup()}>
+              Crear respaldo consistente (VACUUM INTO)
+            </Button>
+            {lastBackupPath && (
+              <div className="dx-form-hint" style={{ marginTop: 10 }}>
+                Último respaldo generado: <code>{lastBackupPath}</code>
+              </div>
+            )}
+          </CardBody>
+        </Card>
+      )}
+
+      {activeTab === "security" && (
+        <Card>
+          <CardHeader
+            title="Seguridad y Cumplimiento"
+            subtitle="Política estricta sin cookies, sin contraseñas y sin evasión de mutex"
+            action={
+              <Badge variant={systemInfo?.vaultStatus.dpapiAvailable ? "success" : "warning"}>
+                {systemInfo?.vaultStatus.dpapiAvailable ? "DPAPI Activo" : "Solo Windows DPAPI"}
               </Badge>
+            }
+          />
+          <CardBody>
+            <div className="dx-meta-list">
+              <div className="dx-meta-row">
+                <span>Plataforma de bóveda</span>
+                <strong>{systemInfo?.vaultStatus.platform ?? "—"}</strong>
+              </div>
+              <div className="dx-meta-row">
+                <span>Entradas DPAPI (OAuth 2.0)</span>
+                <strong>{systemInfo?.vaultStatus.storedEntries ?? 0}</strong>
+              </div>
+              <div className="dx-meta-row">
+                <span>Política activa</span>
+                <span>{systemInfo?.vaultStatus.policySummary ?? "Cifrado DPAPI estricto sin fallback inseguro."}</span>
+              </div>
             </div>
+          </CardBody>
+        </Card>
+      )}
 
-            <div className="dx-status-row">
-              <span className="dx-status-row__label">Esquema SQLite</span>
-              <span className="dx-status-row__value">
-                v{systemInfo?.databaseSchemaVersion ?? 2} (WAL + Foreign Keys)
-              </span>
+      {activeTab === "updates" && (
+        <Card>
+          <CardHeader title="Actualizaciones e Información" subtitle="Versión unificada del paquete" />
+          <CardBody>
+            <div className="dx-meta-list">
+              <div className="dx-meta-row">
+                <span>Versión instalada</span>
+                <strong>v{systemInfo?.version ?? "0.3.0-beta.1"}</strong>
+              </div>
+              <div className="dx-meta-row">
+                <span>Sistema operativo / Arquitectura</span>
+                <strong>
+                  {systemInfo?.os ?? "windows"} / {systemInfo?.arch ?? "x86_64"}
+                </strong>
+              </div>
+              <div className="dx-meta-row">
+                <span>Canal de actualizaciones</span>
+                <select
+                  className="dx-select"
+                  value={getPref("update_channel", "stable")}
+                  onChange={(e) => void updatePreference("update_channel", e.target.value)}
+                >
+                  <option value="stable">Estable</option>
+                  <option value="beta">Beta</option>
+                </select>
+              </div>
             </div>
-
-            <div className="dx-status-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
-              <span className="dx-status-row__label">Ubicación de base de datos</span>
-              <span className="dx-code-path selectable">
-                {systemInfo?.databasePath ?? "No disponible"}
-              </span>
-            </div>
-
-            <div className="dx-status-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
-              <span className="dx-status-row__label">Política de credenciales</span>
-              <span className="dx-setting-row__desc">
-                SQLite almacena únicamente metadatos y referencias opacas (credential_ref). Las
-                cookies .ROBLOSECURITY se cifran con Windows DPAPI y nunca se exponen en logs o IPC.
-              </span>
-            </div>
-          </div>
-        </CardBody>
-      </Card>
+          </CardBody>
+        </Card>
+      )}
     </div>
   );
 };

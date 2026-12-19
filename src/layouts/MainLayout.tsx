@@ -1,7 +1,7 @@
 import React from "react";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { Button, Header, Modal, Notifications, Sidebar } from "@/components";
-import { useAppStore } from "@/hooks/useAppStore";
+import { useAppShell, useNotifications, useProcesses } from "@/hooks/useAppStore";
 
 export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
@@ -16,19 +16,19 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
     dashboardSummary,
     lastError,
     retryBootstrap,
-    notifications,
-    dismissNotification,
     pendingCloseInstances,
     dismissCloseConfirmation,
     confirmAppClose,
-  } = useAppStore();
+  } = useAppShell();
+  const { notifications, dismissNotification } = useNotifications();
+  const { processSnapshot } = useProcesses();
 
   return (
     <div className={`dx-shell ${sidebarCollapsed ? "dx-shell--collapsed" : ""}`.trim()}>
       <Sidebar
         activeSection={activeSection}
         collapsed={sidebarCollapsed}
-        appVersion={systemInfo?.appVersion}
+        appVersion={systemInfo?.version}
         onSelectSection={setActiveSection}
         onToggleCollapse={toggleSidebar}
       />
@@ -39,7 +39,11 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
           searchQuery={searchQuery}
           backendMode={backendMode}
           databaseReady={dashboardSummary?.databaseReady ?? false}
-          activeInstances={dashboardSummary?.processSnapshot.totalInstances ?? 0}
+          activeInstances={
+            processSnapshot?.totalInstances ??
+            dashboardSummary?.processSnapshot.totalInstances ??
+            0
+          }
           onSearchChange={setSearchQuery}
           onNavigate={setActiveSection}
         />
@@ -69,7 +73,7 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
 
       <Modal
         open={pendingCloseInstances !== null}
-        title="Instancias de Roblox activas"
+        title="Procesos de Roblox activos"
         onClose={dismissCloseConfirmation}
         footer={
           <>
@@ -80,14 +84,14 @@ export const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }
               Cerrar solo Doble X
             </Button>
             <Button variant="danger" onClick={() => void confirmAppClose(true)}>
-              Cerrar instancias y salir
+              Cerrar procesos y salir
             </Button>
           </>
         }
       >
         <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13.5 }}>
-          Hay <strong>{pendingCloseInstances ?? 0}</strong> instancia(s) de Roblox en ejecución.
-          ¿Deseas cerrar también las ventanas de Roblox o salir dejando las instancias abiertas?
+          Hay <strong>{pendingCloseInstances ?? 0}</strong> proceso(s) de Roblox en ejecución.
+          ¿Deseas cerrarlos de forma ordenada o salir dejando Roblox abierto?
         </p>
       </Modal>
 

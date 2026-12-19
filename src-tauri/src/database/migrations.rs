@@ -2,15 +2,15 @@ use rusqlite::{params, Connection};
 
 use crate::errors::AppError;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 2;
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
 
-/// Phase 1 foundational SQLite schema.
+/// Foundational SQLite schema (v1 -> v2 -> v3).
 ///
 /// Security architecture:
 /// - `accounts` stores ONLY non-sensitive metadata (`username`, `display_name`, `roblox_user_id`,
-///   `group_id`, `status`) and an opaque `credential_ref` identifier mapped to Windows DPAPI
-///   encrypted storage.
-/// - Zero plaintext passwords, session tokens, or cookies are stored in SQLite.
+///   `group_id`, `status`, `notes`) and an optional opaque `credential_ref` reserved strictly
+///   for legitimate OAuth 2.0 tokens stored via Windows DPAPI.
+/// - Zero plaintext passwords, session tokens, or `.ROBLOSECURITY` cookies are ever stored.
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -79,11 +79,40 @@ CREATE INDEX IF NOT EXISTS idx_activity_logs_created_at ON activity_logs(created
 CREATE INDEX IF NOT EXISTS idx_activity_logs_level ON activity_logs(level);
 "#;
 
-const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
+const MIGRATION_V3_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS workspace_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT,
+    expected_windows INTEGER NOT NULL DEFAULT 2,
+    layout_mode TEXT NOT NULL DEFAULT 'grid',
+    cols INTEGER,
+    rows INTEGER,
+    monitor_index INTEGER,
+    span_all_monitors INTEGER NOT NULL DEFAULT 0,
+    gap INTEGER NOT NULL DEFAULT 8,
+    margin INTEGER NOT NULL DEFAULT 8,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_activity_logs_category ON activity_logs(category);
+"#;
+
+pub const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
     ("process_poll_interval_ms", "5000"),
+    ("idle_poll_interval_ms", "15000"),
+    ("pause_monitor_when_minimized", "true"),
+    ("metrics_history_limit", "60"),
     ("log_retention_limit", "250"),
     ("confirm_on_close", "true"),
     ("auto_scan_processes", "true"),
+    ("notifications_enabled", "true"),
+    ("notify_process_events", "true"),
+    ("notify_errors", "true"),
+    ("compact_mode", "false"),
+    ("reduced_motion", "false"),
+    ("check_updates_reminder", "true"),
 ];
 
 fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, AppError> {
@@ -122,12 +151,6 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
             "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
             params![&now],
         )?;
-        for (key, value) in DEFAULT_PREFERENCES {
-            tx.execute(
-                "INSERT OR IGNORE INTO app_preferences (key, value, updated_at) VALUES (?1, ?2, ?3)",
-                params![key, value, &now],
-            )?;
-        }
     }
 
     let v2_applied: bool = tx
@@ -155,6 +178,30 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
             params![&now],
+        )?;
+    }
+
+    let v3_applied: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 3)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v3_applied {
+        tx.execute_batch(MIGRATION_V3_SQL)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+            params![&now],
+        )?;
+    }
+
+    // Ensure all default preferences exist without overwriting user-configured values.
+    for (key, value) in DEFAULT_PREFERENCES {
+        tx.execute(
+            "INSERT OR IGNORE INTO app_preferences (key, value, updated_at) VALUES (?1, ?2, ?3)",
+            params![key, value, &now],
         )?;
     }
 

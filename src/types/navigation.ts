@@ -1,16 +1,16 @@
 export type NavSectionId =
   | "dashboard"
+  | "overview"
   | "open-roblox"
   | "accounts"
-  | "overview"
+  | "workspace"
+  | "performance"
   | "games"
   | "private-servers"
-  | "macros"
-  | "anti-afk"
   | "logs"
   | "settings";
 
-export type NavGroupId = "core" | "management" | "automation" | "system";
+export type NavGroupId = "core" | "management" | "tools" | "system";
 
 export interface NavItemConfig {
   id: NavSectionId;
@@ -18,6 +18,5 @@ export interface NavItemConfig {
   title: string;
   subtitle: string;
   group: NavGroupId;
-  phaseStatus: "phase-1" | "upcoming";
-  plannedPhase?: string;
+  phaseStatus: "active";
 }

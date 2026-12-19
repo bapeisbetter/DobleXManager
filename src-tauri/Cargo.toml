@@ -1,7 +1,7 @@
 [package]
 name = "doble-x-manager"
-version = "0.2.0"
-description = "Doble X Manager — Desktop manager for multiple Roblox accounts and instances"
+version = "0.3.0-beta.1"
+description = "Doble X Manager — Desktop manager for Roblox processes, accounts, games, and Windows workspaces"
 authors = ["Doble X"]
 edition = "2021"
 rust-version = "1.77.2"

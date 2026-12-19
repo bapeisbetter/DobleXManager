@@ -6,6 +6,7 @@ export { EmptyState } from "./EmptyState";
 export { Header } from "./Header";
 export { Input } from "./Input";
 export { LoadingState } from "./LoadingState";
+export { MetricsChart } from "./MetricsChart";
 export { Modal } from "./Modal";
 export { Notifications } from "./Notifications";
 export { Sidebar } from "./Sidebar";

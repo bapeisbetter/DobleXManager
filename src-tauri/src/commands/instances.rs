@@ -1,383 +1,213 @@
-use chrono::Utc;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+use crate::database::WorkspaceProfile;
 use crate::errors::AppError;
 use crate::events::{emit_activity_logged, emit_instances_updated};
 use crate::modules::launcher::{
-    build_place_launcher_url, generate_browser_tracker_id, parse_private_server_ref,
-    spawn_roblox_client, MultiInstanceStatus, PrivateServerRefKind, SupervisedInstance,
-    SupervisedInstanceMeta,
+    build_official_roblox_uri, launch_official_roblox_uri, now_iso, LauncherEnvironmentStatus,
+    SupervisedInstance, SupervisedInstanceMeta,
 };
-use crate::modules::win32::{self, GridLayoutOptions, MonitorInfo};
+use crate::modules::win32::{self, CloseProcessResult, GridLayoutOptions, MonitorInfo};
 use crate::AppState;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LaunchAccountResult {
-    pub account_id: String,
-    pub username: String,
+pub struct OfficialLaunchResult {
     pub success: bool,
-    pub pid: Option<u32>,
+    pub place_id: i64,
+    pub uri: String,
     pub message: String,
 }
 
 #[tauri::command]
-pub async fn get_multi_instance_status(
+pub async fn get_launcher_status(
     state: State<'_, AppState>,
-) -> Result<MultiInstanceStatus, AppError> {
+) -> Result<LauncherEnvironmentStatus, AppError> {
     let manager = state.instance_manager.clone();
     let monitor = state.process_monitor.clone();
-    tauri::async_runtime::spawn_blocking(move || manager.status(&monitor))
-        .await
-        .map_err(|err| AppError::Internal(format!("Fallo al consultar estado multi-instancia: {}", err)))
+    tauri::async_runtime::spawn_blocking(move || {
+        let snap = monitor.latest_snapshot();
+        manager.status(&snap)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Fallo al consultar estado del entorno: {}", err)))
 }
 
+/// Lists detected & supervised Roblox instances directly from the centralized
+/// `ProcessMonitor` cached snapshot (ZERO duplicate OS scans).
 #[tauri::command]
 pub async fn list_supervised_instances(
     state: State<'_, AppState>,
 ) -> Result<Vec<SupervisedInstance>, AppError> {
     let manager = state.instance_manager.clone();
     let monitor = state.process_monitor.clone();
-    tauri::async_runtime::spawn_blocking(move || manager.list_supervised_instances(&monitor))
-        .await
-        .map_err(|err| AppError::Internal(format!("Fallo al listar instancias supervisadas: {}", err)))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let snap = monitor.latest_snapshot();
+        manager.list_instances_from_snapshot(&snap)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Fallo al listar instancias: {}", err)))?
 }
 
-async fn launch_single_account(
-    app: &AppHandle,
-    state: &AppState,
-    account_id: &str,
+/// Launches a Roblox experience using the official `roblox://` protocol handler.
+/// Requires explicit user action and never uses private cookies or bypasses.
+#[tauri::command]
+pub async fn launch_roblox_experience(
+    app: AppHandle,
+    state: State<'_, AppState>,
     place_id: i64,
-    game_id: Option<String>,
-    game_name: String,
+    game_name: Option<String>,
     private_server_id: Option<String>,
-    private_server_name: Option<String>,
-    access_code_ref: Option<String>,
     job_id: Option<String>,
-) -> LaunchAccountResult {
-    let db_read = state.db.clone();
-    let vault_read = state.vault.clone();
-    let acc_id_owned = account_id.to_string();
+) -> Result<OfficialLaunchResult, AppError> {
+    let db = state.db.clone();
+    let resolved_name = game_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("Place {}", place_id));
 
-    let loaded = tauri::async_runtime::spawn_blocking(move || {
-        let acc = db_read
-            .get_account_by_id(&acc_id_owned)?
-            .ok_or_else(|| AppError::NotFound("Cuenta no encontrada".into()))?;
-        let cred_ref = acc
-            .credential_ref
-            .as_deref()
-            .ok_or_else(|| AppError::Credential("La cuenta no tiene cookie protegida".into()))?;
-        let cookie = vault_read.load_secret(cred_ref)?;
-        Ok::<_, AppError>((acc, cookie))
-    })
-    .await;
-
-    let (account, cookie) = match loaded {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(err)) => {
-            return LaunchAccountResult {
-                account_id: account_id.to_string(),
-                username: String::new(),
-                success: false,
-                pid: None,
-                message: err.to_string(),
-            };
-        }
-        Err(err) => {
-            return LaunchAccountResult {
-                account_id: account_id.to_string(),
-                username: String::new(),
-                success: false,
-                pid: None,
-                message: format!("Error interno al cargar cuenta: {}", err),
-            };
-        }
+    let access_code_ref = if let Some(ref ps_id) = private_server_id {
+        let db_read = db.clone();
+        let ps_owned = ps_id.clone();
+        let servers = tauri::async_runtime::spawn_blocking(move || db_read.list_private_servers(None))
+            .await
+            .map_err(|err| AppError::Internal(format!("Fallo al consultar servidor privado: {}", err)))??;
+        servers
+            .into_iter()
+            .find(|s| s.id == ps_owned)
+            .and_then(|s| s.access_code_ref)
+    } else {
+        None
     };
 
-    // Resolve private server linkCode if provided
-    let mut resolved_place_id = place_id;
-    let mut resolved_link_code: Option<String> = None;
+    let uri = build_official_roblox_uri(place_id, job_id.as_deref(), access_code_ref.as_deref())?;
+    let uri_clone = uri.clone();
 
-    if let Some(ref raw_code) = access_code_ref {
-        match parse_private_server_ref(raw_code) {
-            Ok(PrivateServerRefKind::DirectLinkCode(code)) => {
-                resolved_link_code = Some(code);
-            }
-            Ok(PrivateServerRefKind::ShareCode(share_code)) => {
-                match state
-                    .roblox_api
-                    .resolve_private_server_share_link(&share_code, &cookie)
-                    .await
-                {
-                    Ok(resolved) => {
-                        resolved_place_id = resolved.place_id;
-                        resolved_link_code = Some(resolved.link_code);
-                    }
-                    Err(err) => {
-                        return LaunchAccountResult {
-                            account_id: account.id,
-                            username: account.username,
-                            success: false,
-                            pid: None,
-                            message: err.to_string(),
-                        };
-                    }
-                }
-            }
-            Err(err) => {
-                return LaunchAccountResult {
-                    account_id: account.id,
-                    username: account.username,
-                    success: false,
-                    pid: None,
-                    message: err.to_string(),
-                };
-            }
-        }
-    }
+    tauri::async_runtime::spawn_blocking(move || launch_official_roblox_uri(&uri_clone))
+        .await
+        .map_err(|err| AppError::Internal(format!("Fallo al abrir Roblox: {}", err)))??;
 
-    // Request fresh single-use AuthTicket
-    let ticket = match state.roblox_api.get_auth_ticket(&cookie).await {
-        Ok(t) => t,
-        Err(err) => {
-            return LaunchAccountResult {
-                account_id: account.id,
-                username: account.username,
-                success: false,
-                pid: None,
-                message: err.to_string(),
-            };
-        }
-    };
-
-    let tracker_id = generate_browser_tracker_id();
-    let place_launcher_url = build_place_launcher_url(
-        resolved_place_id,
-        resolved_link_code.as_deref(),
-        job_id.as_deref(),
-        tracker_id,
-    );
-
-    let spawn_res = tauri::async_runtime::spawn_blocking(move || {
-        spawn_roblox_client(&ticket, &place_launcher_url, tracker_id)
-    })
-    .await;
-
-    let pid = match spawn_res {
-        Ok(Ok(pid)) => pid,
-        Ok(Err(err)) => {
-            return LaunchAccountResult {
-                account_id: account.id,
-                username: account.username,
-                success: false,
-                pid: None,
-                message: err.to_string(),
-            };
-        }
-        Err(err) => {
-            return LaunchAccountResult {
-                account_id: account.id,
-                username: account.username,
-                success: false,
-                pid: None,
-                message: format!("Error al iniciar proceso Roblox: {}", err),
-            };
-        }
-    };
-
-    let meta = SupervisedInstanceMeta {
-        account_id: account.id.clone(),
-        account_username: account.username.clone(),
-        game_id,
-        game_name: game_name.clone(),
-        place_id: resolved_place_id,
-        private_server_id,
-        private_server_name: private_server_name.clone(),
-        access_code_ref,
-        launched_at: Utc::now().to_rfc3339(),
-    };
-
-    let _ = state.instance_manager.register_instance(pid, meta);
-
-    let db_touch = state.db.clone();
-    let acc_id_touch = account.id.clone();
-    let acc_user_log = account.username.clone();
-    let target_label = private_server_name
-        .as_deref()
-        .map(|ps| format!("{} [{}]", game_name, ps))
-        .unwrap_or_else(|| game_name.clone());
-
+    let name_log = resolved_name.clone();
     if let Ok(Ok(entry)) = tauri::async_runtime::spawn_blocking(move || {
-        let _ = db_touch.touch_account_last_used(&acc_id_touch);
-        let _ = db_touch.touch_game_last_played_by_place_id(resolved_place_id);
-        db_touch.record_activity(
+        let _ = db.touch_game_last_played_by_place_id(place_id);
+        db.record_activity(
             "info",
             "launcher",
             &format!(
-                "Instancia lanzada (PID {}) para @{} en {}.",
-                pid, acc_user_log, target_label
+                "Experiencia '{}' (Place {}) lanzada mediante protocolo oficial roblox://.",
+                name_log, place_id
             ),
         )
     })
     .await
     {
-        emit_activity_logged(app, &entry);
+        emit_activity_logged(&app, &entry);
     }
 
-    LaunchAccountResult {
-        account_id: account.id,
-        username: account.username,
+    Ok(OfficialLaunchResult {
         success: true,
-        pid: Some(pid),
-        message: format!("Instancia iniciada (PID {}).", pid),
-    }
+        place_id,
+        uri,
+        message: format!("Solicitud oficial enviada al cliente de Roblox para {}.", resolved_name),
+    })
 }
 
+/// Explicitly marks a verified detected Roblox process as supervised with optional metadata.
 #[tauri::command]
-pub async fn launch_roblox_instances(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    account_ids: Vec<String>,
-    place_id: i64,
-    game_id: Option<String>,
-    game_name: Option<String>,
-    private_server_id: Option<String>,
-    job_id: Option<String>,
-) -> Result<Vec<LaunchAccountResult>, AppError> {
-    if account_ids.is_empty() {
-        return Err(AppError::Validation(
-            "Selecciona al menos una cuenta para lanzar Roblox".into(),
-        ));
-    }
-    if place_id <= 0 {
-        return Err(AppError::Validation("El Place ID debe ser positivo".into()));
-    }
-
-    let db = state.db.clone();
-    let ps_id_clone = private_server_id.clone();
-    let game_id_clone = game_id.clone();
-
-    let (resolved_game_name, ps_name, ps_code) =
-        tauri::async_runtime::spawn_blocking(move || {
-            let mut g_name = game_name.unwrap_or_default().trim().to_string();
-            if g_name.is_empty() {
-                if let Some(ref gid) = game_id_clone {
-                    if let Some(g) = db.get_game_by_id(gid)? {
-                        g_name = g.name;
-                    }
-                }
-            }
-            if g_name.is_empty() {
-                g_name = format!("Place {}", place_id);
-            }
-
-            let (ps_n, ps_c) = if let Some(ref psid) = ps_id_clone {
-                if let Some(ps) = db.get_private_server_by_id(psid)? {
-                    (Some(ps.name), ps.access_code_ref)
-                } else {
-                    return Err(AppError::NotFound("Servidor privado no encontrado".into()));
-                }
-            } else {
-                (None, None)
-            };
-
-            Ok::<_, AppError>((g_name, ps_n, ps_c))
-        })
-        .await
-        .map_err(|err| AppError::Internal(format!("Fallo al resolver destino de lanzamiento: {}", err)))??;
-
-    let mut results = Vec::with_capacity(account_ids.len());
-    for (idx, acc_id) in account_ids.iter().enumerate() {
-        if idx > 0 {
-            // Brief stagger between multi-instance launches for Roblox client initialization
-            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-        }
-        let res = launch_single_account(
-            &app,
-            &state,
-            acc_id,
-            place_id,
-            game_id.clone(),
-            resolved_game_name.clone(),
-            private_server_id.clone(),
-            ps_name.clone(),
-            ps_code.clone(),
-            job_id.clone(),
-        )
-        .await;
-        results.push(res);
-    }
-
-    // Emit updated supervised instances list
-    let manager = state.instance_manager.clone();
-    let monitor = state.process_monitor.clone();
-    if let Ok(Ok(instances)) =
-        tauri::async_runtime::spawn_blocking(move || manager.list_supervised_instances(&monitor))
-            .await
-    {
-        emit_instances_updated(&app, &instances);
-    }
-
-    Ok(results)
-}
-
-#[tauri::command]
-pub async fn focus_instance(pid: u32) -> Result<bool, AppError> {
-    tauri::async_runtime::spawn_blocking(move || win32::focus_window_by_pid(pid))
-        .await
-        .map_err(|err| AppError::Internal(format!("Fallo al enfocar ventana: {}", err)))?
-}
-
-#[tauri::command]
-pub async fn relaunch_instance(
+pub async fn supervise_process(
     app: AppHandle,
     state: State<'_, AppState>,
     pid: u32,
-) -> Result<LaunchAccountResult, AppError> {
+    start_time_secs: u64,
+    account_id: Option<String>,
+    account_username: Option<String>,
+    game_name: Option<String>,
+    place_id: Option<i64>,
+) -> Result<Vec<SupervisedInstance>, AppError> {
+    let monitor = state.process_monitor.clone();
     let manager = state.instance_manager.clone();
-    let meta = tauri::async_runtime::spawn_blocking(move || {
-        let meta = manager
-            .get_meta(pid)?
-            .ok_or_else(|| {
-                AppError::NotFound(
-                    "Solo se pueden relanzar instancias iniciadas desde Doble X Manager".into(),
-                )
-            })?;
-        let _ = win32::close_process_by_pid(pid);
-        let _ = manager.unregister_instance(pid);
-        Ok::<_, AppError>(meta)
+    let db = state.db.clone();
+
+    let (instances, entry) = tauri::async_runtime::spawn_blocking(move || {
+        let verified = monitor.verify_process_identity(pid, Some(start_time_secs), None)?;
+        let meta = SupervisedInstanceMeta {
+            instance_id: verified.instance_id.clone(),
+            pid: verified.pid,
+            start_time_secs: verified.start_time_secs,
+            exe_path: verified.exe_path.clone(),
+            origin: "supervised".to_string(),
+            account_id,
+            account_username,
+            game_id: None,
+            game_name,
+            place_id,
+            private_server_id: None,
+            private_server_name: None,
+            launched_at: now_iso(),
+        };
+        manager.register_supervised(meta)?;
+        let snap = monitor.latest_snapshot();
+        let instances = manager.list_instances_from_snapshot(&snap)?;
+        let entry = db.record_activity(
+            "info",
+            "processes",
+            &format!(
+                "Proceso PID {} (ID {}) marcado bajo supervisión.",
+                verified.pid, verified.instance_id
+            ),
+        )?;
+        Ok::<_, AppError>((instances, entry))
     })
     .await
-    .map_err(|err| AppError::Internal(format!("Fallo al cerrar instancia previa: {}", err)))??;
+    .map_err(|err| AppError::Internal(format!("Fallo al supervisar proceso: {}", err)))??;
 
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    emit_instances_updated(&app, &instances);
+    emit_activity_logged(&app, &entry);
+    Ok(instances)
+}
 
-    let res = launch_single_account(
-        &app,
-        &state,
-        &meta.account_id,
-        meta.place_id,
-        meta.game_id,
-        meta.game_name,
-        meta.private_server_id,
-        meta.private_server_name,
-        meta.access_code_ref,
-        None,
-    )
-    .await;
+#[tauri::command]
+pub async fn unsupervise_process(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Result<Vec<SupervisedInstance>, AppError> {
+    let monitor = state.process_monitor.clone();
+    let manager = state.instance_manager.clone();
+    let db = state.db.clone();
 
-    let manager_after = state.instance_manager.clone();
-    let monitor_after = state.process_monitor.clone();
-    if let Ok(Ok(instances)) = tauri::async_runtime::spawn_blocking(move || {
-        manager_after.list_supervised_instances(&monitor_after)
+    let (instances, entry) = tauri::async_runtime::spawn_blocking(move || {
+        let _ = manager.unregister_supervised(&instance_id)?;
+        let snap = monitor.latest_snapshot();
+        let instances = manager.list_instances_from_snapshot(&snap)?;
+        let entry = db.record_activity(
+            "info",
+            "processes",
+            &format!("Supervisión finalizada para instancia {}.", instance_id),
+        )?;
+        Ok::<_, AppError>((instances, entry))
     })
     .await
-    {
-        emit_instances_updated(&app, &instances);
-    }
+    .map_err(|err| AppError::Internal(format!("Fallo al dejar de supervisar: {}", err)))??;
 
-    Ok(res)
+    emit_instances_updated(&app, &instances);
+    emit_activity_logged(&app, &entry);
+    Ok(instances)
+}
+
+#[tauri::command]
+pub async fn focus_instance(
+    state: State<'_, AppState>,
+    pid: u32,
+    start_time_secs: Option<u64>,
+) -> Result<bool, AppError> {
+    let monitor = state.process_monitor.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let verified = monitor.verify_process_identity(pid, start_time_secs, None)?;
+        win32::focus_window_by_pid(verified.pid)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Fallo al enfocar ventana: {}", err)))?
 }
 
 #[tauri::command]
@@ -385,61 +215,79 @@ pub async fn close_instance(
     app: AppHandle,
     state: State<'_, AppState>,
     pid: u32,
-) -> Result<bool, AppError> {
-    let manager = state.instance_manager.clone();
+    start_time_secs: Option<u64>,
+    force: Option<bool>,
+) -> Result<CloseProcessResult, AppError> {
     let monitor = state.process_monitor.clone();
+    let manager = state.instance_manager.clone();
     let db = state.db.clone();
+    let force_close = force.unwrap_or(false);
 
-    let (closed, instances, log_entry) = tauri::async_runtime::spawn_blocking(move || {
-        let ok = win32::close_process_by_pid(pid)?;
-        let _ = manager.unregister_instance(pid);
-        let list = manager.list_supervised_instances(&monitor)?;
-        let log = db.record_activity(
-            "info",
-            "launcher",
-            &format!("Instancia Roblox PID {} cerrada desde Overview.", pid),
-        )?;
-        Ok::<_, AppError>((ok, list, log))
+    let (result, instances, entry) = tauri::async_runtime::spawn_blocking(move || {
+        let verified = monitor.verify_process_identity(pid, start_time_secs, None)?;
+        let res = win32::close_process_safely(verified.pid, force_close)?;
+        if res.closed {
+            let _ = manager.unregister_supervised(&verified.instance_id);
+        }
+        let snap = monitor.scan_roblox_processes()?;
+        let instances = manager.list_instances_from_snapshot(&snap)?;
+        let level = if res.closed { "info" } else { "warn" };
+        let entry = db.record_activity(level, "processes", &res.message)?;
+        Ok::<_, AppError>((res, instances, entry))
     })
     .await
     .map_err(|err| AppError::Internal(format!("Fallo al cerrar instancia: {}", err)))??;
 
-    emit_activity_logged(&app, &log_entry);
     emit_instances_updated(&app, &instances);
-    Ok(closed)
+    emit_activity_logged(&app, &entry);
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn close_all_instances(
     app: AppHandle,
     state: State<'_, AppState>,
+    force: Option<bool>,
 ) -> Result<usize, AppError> {
-    let manager = state.instance_manager.clone();
     let monitor = state.process_monitor.clone();
+    let manager = state.instance_manager.clone();
     let db = state.db.clone();
+    let force_close = force.unwrap_or(false);
 
-    let (closed_count, instances, log_entry) = tauri::async_runtime::spawn_blocking(move || {
-        let current = manager.list_supervised_instances(&monitor)?;
+    let (closed_count, instances, entry) = tauri::async_runtime::spawn_blocking(move || {
+        let snap = monitor.latest_snapshot();
         let mut closed = 0usize;
-        for inst in current {
-            if win32::close_process_by_pid(inst.pid).unwrap_or(false) {
-                closed += 1;
+        for proc_info in &snap.processes {
+            if monitor
+                .verify_process_identity(proc_info.pid, Some(proc_info.start_time_secs), None)
+                .is_ok()
+            {
+                if let Ok(res) = win32::close_process_safely(proc_info.pid, force_close) {
+                    if res.closed {
+                        closed += 1;
+                        let _ = manager.unregister_supervised(&proc_info.instance_id);
+                    }
+                }
             }
-            let _ = manager.unregister_instance(inst.pid);
         }
-        let list = manager.list_supervised_instances(&monitor)?;
-        let log = db.record_activity(
+        let after = monitor.scan_roblox_processes()?;
+        let instances = manager.list_instances_from_snapshot(&after)?;
+        let entry = db.record_activity(
             "info",
-            "launcher",
-            &format!("Cierre masivo ejecutado: {} instancia(s) cerrada(s).", closed),
+            "processes",
+            &format!(
+                "Cierre masivo ejecutado ({}): {} instancia(s) cerradas.",
+                if force_close { "forzado" } else { "gradual" },
+                closed
+            ),
         )?;
-        Ok::<_, AppError>((closed, list, log))
+        Ok::<_, AppError>((closed, instances, entry))
     })
     .await
-    .map_err(|err| AppError::Internal(format!("Fallo al cerrar todas las instancias: {}", err)))??;
+    .map_err(|err| AppError::Internal(format!("Fallo al cerrar instancias: {}", err)))??;
 
-    emit_activity_logged(&app, &log_entry);
     emit_instances_updated(&app, &instances);
+    emit_activity_logged(&app, &entry);
     Ok(closed_count)
 }
 
@@ -456,26 +304,150 @@ pub async fn apply_instances_grid_layout(
     state: State<'_, AppState>,
     options: GridLayoutOptions,
 ) -> Result<usize, AppError> {
-    let manager = state.instance_manager.clone();
     let monitor = state.process_monitor.clone();
+    let manager = state.instance_manager.clone();
     let db = state.db.clone();
 
-    let (positioned, log_entry) = tauri::async_runtime::spawn_blocking(move || {
-        let instances = manager.list_supervised_instances(&monitor)?;
-        let pids: Vec<u32> = instances.iter().map(|i| i.pid).collect();
-        let count = win32::apply_grid_layout(&pids, &options)?;
-        let log = db.record_activity(
+    let (count, entry) = tauri::async_runtime::spawn_blocking(move || {
+        let snap = monitor.latest_snapshot();
+        let pids: Vec<u32> = snap.processes.iter().map(|p| p.pid).collect();
+        if pids.is_empty() {
+            return Ok::<_, AppError>((0usize, None));
+        }
+
+        // Capture current positions so the user can restore them later.
+        let previous = win32::capture_window_positions(&pids);
+        manager.save_previous_window_rects(previous);
+
+        let moved = win32::apply_grid_layout(&pids, &options)?;
+        let entry = db.record_activity(
             "info",
-            "win32",
-            &format!("Grid layout aplicado a {} ventana(s) de Roblox.", count),
+            "workspace",
+            &format!("Distribución de ventanas aplicada a {} ventana(s).", moved),
         )?;
-        Ok::<_, AppError>((count, log))
+        Ok((moved, Some(entry)))
     })
     .await
-    .map_err(|err| AppError::Internal(format!("Fallo al aplicar grid layout: {}", err)))??;
+    .map_err(|err| AppError::Internal(format!("Fallo al aplicar distribución: {}", err)))??;
 
-    emit_activity_logged(&app, &log_entry);
-    Ok(positioned)
+    if let Some(entry) = entry {
+        emit_activity_logged(&app, &entry);
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+pub async fn restore_previous_window_layout(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, AppError> {
+    let manager = state.instance_manager.clone();
+    let db = state.db.clone();
+
+    let (restored, entry) = tauri::async_runtime::spawn_blocking(move || {
+        let saved = manager.get_previous_window_rects();
+        if saved.is_empty() {
+            return Err(AppError::Validation(
+                "No hay una disposición previa guardada para restaurar.".into(),
+            ));
+        }
+        let restored = win32::restore_window_positions(&saved)?;
+        let entry = db.record_activity(
+            "info",
+            "workspace",
+            &format!("Disposición anterior restaurada en {} ventana(s).", restored),
+        )?;
+        Ok::<_, AppError>((restored, entry))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Fallo al restaurar ventanas: {}", err)))??;
+
+    emit_activity_logged(&app, &entry);
+    Ok(restored)
+}
+
+#[tauri::command]
+pub async fn list_workspace_profiles(
+    state: State<'_, AppState>,
+) -> Result<Vec<WorkspaceProfile>, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.list_workspace_profiles())
+        .await
+        .map_err(|err| AppError::Internal(format!("Fallo al listar perfiles de workspace: {}", err)))?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn create_workspace_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    expected_windows: i64,
+    layout_mode: String,
+    cols: Option<i64>,
+    rows: Option<i64>,
+    monitor_index: Option<i64>,
+    span_all_monitors: bool,
+    gap: i64,
+    margin: i64,
+) -> Result<WorkspaceProfile, AppError> {
+    let db = state.db.clone();
+    let (profile, entry) = tauri::async_runtime::spawn_blocking(move || {
+        let profile = db.create_workspace_profile(
+            &name,
+            description.as_deref(),
+            expected_windows,
+            &layout_mode,
+            cols,
+            rows,
+            monitor_index,
+            span_all_monitors,
+            gap,
+            margin,
+        )?;
+        let entry = db.record_activity(
+            "info",
+            "workspace",
+            &format!("Perfil de escritorio '{}' guardado.", profile.name),
+        )?;
+        Ok::<_, AppError>((profile, entry))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Fallo al crear perfil de workspace: {}", err)))??;
+
+    emit_activity_logged(&app, &entry);
+    Ok(profile)
+}
+
+#[tauri::command]
+pub async fn delete_workspace_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, AppError> {
+    let db = state.db.clone();
+    let (deleted, entry) = tauri::async_runtime::spawn_blocking(move || {
+        let deleted = db.delete_workspace_profile(&id)?;
+        let entry = if deleted {
+            Some(db.record_activity(
+                "info",
+                "workspace",
+                "Perfil de escritorio eliminado.",
+            )?)
+        } else {
+            None
+        };
+        Ok::<_, AppError>((deleted, entry))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Fallo al eliminar perfil de workspace: {}", err)))??;
+
+    if let Some(entry) = entry {
+        emit_activity_logged(&app, &entry);
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -484,22 +456,15 @@ pub async fn confirm_app_close(
     state: State<'_, AppState>,
     close_instances: bool,
 ) -> Result<(), AppError> {
+    state.process_monitor.mark_shutting_down();
     if close_instances {
-        let manager = state.instance_manager.clone();
-        let monitor = state.process_monitor.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            if let Ok(current) = manager.list_supervised_instances(&monitor) {
-                for inst in current {
-                    let _ = win32::close_process_by_pid(inst.pid);
-                }
-            }
-        })
-        .await;
+        let _ = close_all_instances(app.clone(), state.clone(), Some(false)).await;
     }
-
     state.instance_manager.set_force_close(true);
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.destroy();
+        let _ = win.close();
+    } else {
+        app.exit(0);
     }
     Ok(())
 }

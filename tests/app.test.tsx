@@ -1,54 +1,39 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { App } from "@/App";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
+import App from "@/App";
+import { resetStandaloneStateForTests } from "@/services/tauriClient";
 
-describe("Doble X Manager — Navegación y Dashboard (Fase 1)", () => {
-  it("renderiza las 10 secciones del Sidebar y el Dashboard con valores reales en cero", async () => {
-    render(<App />);
-
-    const sidebar = screen.getByRole("complementary", { name: "Navegación principal" });
-    const expectedSections = [
-      "Dashboard",
-      "Open Roblox",
-      "Accounts",
-      "Overview",
-      "Games",
-      "Private Servers",
-      "Macros",
-      "Anti-AFK",
-      "Logs",
-      "Settings",
-    ];
-
-    for (const section of expectedSections) {
-      expect(within(sidebar).getByText(section)).toBeInTheDocument();
-    }
-
-    await waitFor(() => {
-      expect(screen.getByText("Estado general del sistema")).toBeInTheDocument();
-    });
-
-    expect(screen.getByText("Cuentas registradas")).toBeInTheDocument();
-    expect(screen.getByText("Instancias activas")).toBeInTheDocument();
-    expect(screen.getByText("Espacio de previsualización de instancias")).toBeInTheDocument();
+describe("Doble X Manager — Navegación y Shell v0.3.0-beta.1", () => {
+  beforeEach(() => {
+    resetStandaloneStateForTests();
   });
 
-  it("navega entre secciones sin recargas y muestra estados vacíos honestos", async () => {
+  it("renderiza el Dashboard con gráficas históricas y sin Macros/Anti-AFK", async () => {
     render(<App />);
+    expect(await screen.findByText(/CPU Total Roblox/i)).toBeInTheDocument();
+    expect(screen.getByText(/Autotelemetría DobleXManager/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Macros/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Anti-AFK/i })).not.toBeInTheDocument();
+  });
 
-    await waitFor(() => {
-      expect(screen.getByText("Estado general del sistema")).toBeInTheDocument();
-    });
+  it("navega por Workspace, Performance, Processes, Logs y Settings", async () => {
+    render(<App />);
+    await screen.findByText(/CPU Total Roblox/i);
 
-    const sidebar = screen.getByRole("complementary", { name: "Navegación principal" });
+    fireEvent.click(screen.getByRole("button", { name: /^Workspace$/i }));
+    expect(await screen.findByText(/Configurador de Cuadrícula Win32/i)).toBeInTheDocument();
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: /Accounts/i }));
-    expect(screen.getByText("Sin cuentas registradas")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Performance/i }));
+    expect(await screen.findByText(/Controles de Polling Adaptativo/i)).toBeInTheDocument();
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: /Logs/i }));
-    expect(screen.getByText("Registro de actividad local")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Processes/i }));
+    expect(await screen.findByText(/Procesos Roblox Detectados y Supervisados/i)).toBeInTheDocument();
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: /Settings/i }));
-    expect(screen.getByText("Preferencias de Fase 1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Logs/i }));
+    expect(await screen.findByText(/Registro de Actividad Persistente/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Settings/i }));
+    expect(await screen.findByRole("tab", { name: /Seguridad/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Almacenamiento/i })).toBeInTheDocument();
   });
 });

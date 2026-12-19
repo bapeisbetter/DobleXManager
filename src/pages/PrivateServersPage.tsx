@@ -1,277 +1,125 @@
-import React, { useMemo, useState } from "react";
-import { Pencil, Play, Plus, Server, Trash2 } from "lucide-react";
+import React, { useState } from "react";
+import { Play, Plus, Server, Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
   Card,
   CardBody,
   CardHeader,
-  Dropdown,
   EmptyState,
   Input,
   Modal,
 } from "@/components";
-import { useAppStore } from "@/hooks/useAppStore";
-import { backendService, extractErrorMessage } from "@/services/tauriClient";
-import type { PrivateServerRecord } from "@/types/backend";
+import { useGames, useProcesses } from "@/hooks/useAppStore";
 
 export const PrivateServersPage: React.FC = () => {
-  const {
-    games,
-    privateServers,
-    searchQuery,
-    refreshGamesData,
-    openLaunchWithPreset,
-    setActiveSection,
-    pushNotification,
-  } = useAppStore();
+  const { games, privateServers, createPrivateServer, deletePrivateServer } = useGames();
+  const { launchExperience } = useProcesses();
 
-  const [gameFilter, setGameFilter] = useState<string>("all");
+  const [showAdd, setShowAdd] = useState(false);
+  const [gameId, setGameId] = useState("");
+  const [name, setName] = useState("");
+  const [accessCodeRef, setAccessCodeRef] = useState("");
+  const [notes, setNotes] = useState("");
 
-  // Create / Edit modal
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editingServer, setEditingServer] = useState<PrivateServerRecord | null>(null);
-  const [formGameId, setFormGameId] = useState<string>("");
-  const [formName, setFormName] = useState("");
-  const [formCodeRef, setFormCodeRef] = useState("");
-  const [formNotes, setFormNotes] = useState("");
-  const [isSaving, setIsSaving] = useState(false);
-
-  // Delete modal
-  const [deletingServer, setDeletingServer] = useState<PrivateServerRecord | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
-
-  const gameFilterOptions = useMemo(
-    () => [
-      { value: "all", label: "Todas las experiencias" },
-      ...games.map((g) => ({ value: g.id, label: g.name })),
-    ],
-    [games]
-  );
-
-  const gameFormOptions = useMemo(
-    () => games.map((g) => ({ value: g.id, label: `${g.name} (${g.placeId})` })),
-    [games]
-  );
-
-  const filteredServers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return privateServers.filter((ps) => {
-      if (gameFilter !== "all" && ps.gameId !== gameFilter) return false;
-      if (!q) return true;
-      return (
-        ps.name.toLowerCase().includes(q) ||
-        (ps.gameName ?? "").toLowerCase().includes(q) ||
-        (ps.notes ?? "").toLowerCase().includes(q)
-      );
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gameId || !name.trim() || !accessCodeRef.trim()) return;
+    await createPrivateServer({
+      gameId,
+      name: name.trim(),
+      accessCodeRef: accessCodeRef.trim(),
+      notes: notes.trim() || null,
     });
-  }, [privateServers, gameFilter, searchQuery]);
-
-  const openCreateModal = () => {
-    setEditingServer(null);
-    setFormGameId(games[0]?.id ?? "");
-    setFormName("");
-    setFormCodeRef("");
-    setFormNotes("");
-    setModalOpen(true);
-  };
-
-  const openEditModal = (srv: PrivateServerRecord) => {
-    setEditingServer(srv);
-    setFormGameId(srv.gameId);
-    setFormName(srv.name);
-    setFormCodeRef(srv.accessCodeRef ?? "");
-    setFormNotes(srv.notes ?? "");
-    setModalOpen(true);
-  };
-
-  const handleSave = async () => {
-    if (!formName.trim() || !formCodeRef.trim()) return;
-    if (!editingServer && !formGameId) return;
-
-    setIsSaving(true);
-    try {
-      if (editingServer) {
-        await backendService.updatePrivateServer({
-          id: editingServer.id,
-          name: formName.trim(),
-          accessCodeRef: formCodeRef.trim(),
-          notes: formNotes.trim() || null,
-        });
-      } else {
-        await backendService.createPrivateServer({
-          gameId: formGameId,
-          name: formName.trim(),
-          accessCodeRef: formCodeRef.trim(),
-          notes: formNotes.trim() || null,
-        });
-      }
-      setModalOpen(false);
-      await refreshGamesData();
-      pushNotification({
-        type: "success",
-        title: editingServer ? "Servidor privado actualizado" : "Servidor privado creado",
-        message: formName.trim(),
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "Error al guardar servidor privado",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!deletingServer) return;
-    setIsDeleting(true);
-    try {
-      await backendService.deletePrivateServer(deletingServer.id);
-      setDeletingServer(null);
-      await refreshGamesData();
-      pushNotification({
-        type: "success",
-        title: "Servidor privado eliminado",
-        message: deletingServer.name,
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "Error al eliminar servidor privado",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setIsDeleting(false);
-    }
+    setName("");
+    setAccessCodeRef("");
+    setNotes("");
+    setShowAdd(false);
   };
 
   return (
-    <>
-      <Card>
-        <CardHeader
-          title="Servidores privados (VIP)"
-          subtitle="Vincula códigos privateServerLinkCode o enlaces roblox.com/share a tus experiencias"
-          action={
-            <div className="dx-actions-row">
-              <div style={{ minWidth: 210 }}>
-                <Dropdown
-                  ariaLabel="Filtrar por experiencia"
-                  options={gameFilterOptions}
-                  value={gameFilter}
-                  onChange={setGameFilter}
-                />
-              </div>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={games.length === 0}
-                leftIcon={<Plus size={14} />}
-                onClick={openCreateModal}
-              >
-                Nuevo servidor VIP
-              </Button>
-            </div>
-          }
-        />
-        <CardBody>
-          {games.length === 0 ? (
+    <div className="dx-page-stack">
+      <div className="dx-toolbar">
+        <div className="dx-cell-sub">
+          {privateServers.length} servidor(es) privado(s) vinculado(s) a tus experiencias.
+        </div>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={games.length === 0}
+          leftIcon={<Plus size={14} />}
+          onClick={() => {
+            setGameId(games[0]?.id ?? "");
+            setShowAdd(true);
+          }}
+        >
+          Nuevo servidor privado
+        </Button>
+      </div>
+
+      {privateServers.length === 0 ? (
+        <Card>
+          <CardBody>
             <EmptyState
-              icon={<Server size={22} />}
-              title="Agrega primero una experiencia"
-              description="Los servidores privados se vinculan a un juego guardado en el módulo Games."
-              actions={
-                <Button variant="secondary" size="sm" onClick={() => setActiveSection("games")}>
-                  Ir a Games
-                </Button>
-              }
-            />
-          ) : filteredServers.length === 0 ? (
-            <EmptyState
-              icon={<Server size={22} />}
+              icon={<Server size={26} />}
               title="Sin servidores privados registrados"
-              description="Guarda tus enlaces VIP o códigos de acceso para lanzar múltiples cuentas directamente en el mismo servidor."
-              actions={
-                <Button
-                  variant="primary"
-                  size="sm"
-                  leftIcon={<Plus size={14} />}
-                  onClick={openCreateModal}
-                >
-                  Nuevo servidor VIP
-                </Button>
+              description={
+                games.length === 0
+                  ? "Primero agrega una experiencia en la sección Games para vincular servidores privados."
+                  : "Registra códigos o enlaces de acceso de tus servidores privados."
               }
             />
-          ) : (
-            <div className="dx-table-scroll">
+          </CardBody>
+        </Card>
+      ) : (
+        <Card>
+          <CardHeader title="Servidores Privados" subtitle="Lanzamiento directo vía protocolo oficial" />
+          <CardBody>
+            <div className="dx-table-wrap">
               <table className="dx-table">
                 <thead>
                   <tr>
-                    <th>Servidor</th>
+                    <th>Nombre</th>
                     <th>Experiencia</th>
-                    <th>Referencia</th>
+                    <th>Notas</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredServers.map((srv) => (
-                    <tr key={srv.id}>
+                  {privateServers.map((ps) => (
+                    <tr key={ps.id}>
                       <td>
-                        <div style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-                          {srv.name}
-                        </div>
-                        {srv.notes && (
-                          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                            {srv.notes}
-                          </div>
-                        )}
+                        <strong>{ps.name}</strong>
                       </td>
                       <td>
-                        <div>{srv.gameName ?? "Experiencia"}</div>
-                        {srv.placeId && (
-                          <div style={{ fontSize: 12, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                            Place {srv.placeId}
-                          </div>
-                        )}
+                        <Badge variant="accent">{ps.gameName || "Experiencia"}</Badge>
                       </td>
+                      <td>{ps.notes || "—"}</td>
                       <td>
-                        <Badge variant="accent">
-                          {srv.accessCodeRef?.includes("roblox.com/share")
-                            ? "Share Link"
-                            : "Link Code"}
-                        </Badge>
-                      </td>
-                      <td>
-                        <div className="dx-actions-row">
+                        <div className="dx-inline-actions">
                           <Button
                             variant="primary"
                             size="sm"
+                            disabled={!ps.placeId}
                             leftIcon={<Play size={13} />}
-                            onClick={() =>
-                              openLaunchWithPreset({
-                                gameId: srv.gameId,
-                                placeId: srv.placeId ?? undefined,
-                                gameName: srv.gameName ?? undefined,
-                                privateServerId: srv.id,
-                              })
-                            }
+                            onClick={() => {
+                              if (ps.placeId) {
+                                void launchExperience({
+                                  placeId: ps.placeId,
+                                  gameName: ps.gameName,
+                                  privateServerId: ps.id,
+                                });
+                              }
+                            }}
                           >
-                            Lanzar
+                            Abrir
                           </Button>
                           <Button
                             variant="ghost"
                             size="sm"
-                            aria-label={`Editar ${srv.name}`}
-                            leftIcon={<Pencil size={13} />}
-                            onClick={() => openEditModal(srv)}
-                          />
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`Eliminar ${srv.name}`}
+                            aria-label={`Eliminar servidor ${ps.name}`}
                             leftIcon={<Trash2 size={13} />}
-                            onClick={() => setDeletingServer(srv)}
+                            onClick={() => void deletePrivateServer(ps.id)}
                           />
                         </div>
                       </td>
@@ -280,88 +128,57 @@ export const PrivateServersPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
-          )}
-        </CardBody>
-      </Card>
+          </CardBody>
+        </Card>
+      )}
 
-      <Modal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={editingServer ? "Editar servidor privado" : "Nuevo servidor privado"}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setModalOpen(false)}>
-              Cancelar
-            </Button>
-            <Button
-              variant="primary"
-              loading={isSaving}
-              disabled={!formName.trim() || !formCodeRef.trim() || isSaving}
-              onClick={() => void handleSave()}
+      <Modal open={showAdd} title="Registrar servidor privado" onClose={() => setShowAdd(false)}>
+        <form className="dx-form-stack" onSubmit={(e) => void handleCreate(e)}>
+          <label className="dx-field-label">
+            Experiencia
+            <select
+              className="dx-select"
+              value={gameId}
+              onChange={(e) => setGameId(e.target.value)}
+              required
             >
-              Guardar servidor
-            </Button>
-          </>
-        }
-      >
-        <div className="dx-form-stack">
-          {!editingServer && (
-            <div>
-              <span style={{ display: "block", fontSize: 12.5, marginBottom: 6, color: "var(--text-secondary)" }}>
-                Experiencia vinculada
-              </span>
-              <Dropdown
-                ariaLabel="Experiencia vinculada"
-                options={gameFormOptions}
-                value={formGameId}
-                onChange={setFormGameId}
-              />
-            </div>
-          )}
+              {games.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({g.placeId})
+                </option>
+              ))}
+            </select>
+          </label>
           <Input
-            label="Nombre del servidor"
-            placeholder="Ej. VIP Farm Principal"
-            value={formName}
-            onChange={(e) => setFormName(e.target.value)}
+            label="Nombre descriptivo"
+            placeholder="Ej. Servidor Privado Principal"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
           />
           <Input
-            label="Enlace VIP o privateServerLinkCode"
-            placeholder="https://www.roblox.com/share?code=...&type=Server o código numérico"
-            value={formCodeRef}
-            onChange={(e) => setFormCodeRef(e.target.value)}
+            label="Enlace o código de acceso"
+            placeholder="https://www.roblox.com/share?code=... o privateServerLinkCode"
+            value={accessCodeRef}
+            onChange={(e) => setAccessCodeRef(e.target.value)}
+            required
           />
           <Input
             label="Notas (opcional)"
-            placeholder="Ej. Servidor del clan"
-            value={formNotes}
-            onChange={(e) => setFormNotes(e.target.value)}
+            placeholder="Dueño o propósito del servidor"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
           />
-        </div>
-      </Modal>
-
-      <Modal
-        open={deletingServer !== null}
-        onClose={() => setDeletingServer(null)}
-        title="Eliminar servidor privado"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setDeletingServer(null)}>
+          <div className="dx-modal-actions">
+            <Button type="button" variant="ghost" onClick={() => setShowAdd(false)}>
               Cancelar
             </Button>
-            <Button
-              variant="danger"
-              loading={isDeleting}
-              onClick={() => void handleDelete()}
-            >
-              Eliminar
+            <Button type="submit" variant="primary">
+              Guardar
             </Button>
-          </>
-        }
-      >
-        <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13.5 }}>
-          ¿Eliminar el servidor privado <strong>{deletingServer?.name}</strong>?
-        </p>
+          </div>
+        </form>
       </Modal>
-    </>
+    </div>
   );
 };

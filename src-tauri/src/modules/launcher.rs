@@ -1,28 +1,32 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::errors::AppError;
-use crate::modules::process_monitor::{ProcessMonitor, RobloxProcessInfo};
-use crate::modules::win32::{self, MultiInstanceGuard};
+use crate::modules::process_monitor::{ProcessSnapshot, RobloxProcessInfo};
+use crate::modules::win32::{SavedWindowRect, ScreenRect};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupervisedInstanceMeta {
-    pub account_id: String,
-    pub account_username: String,
+    pub instance_id: String,
+    pub pid: u32,
+    pub start_time_secs: u64,
+    pub exe_path: Option<String>,
+    /// `"launched"` | `"supervised"`
+    pub origin: String,
+    pub account_id: Option<String>,
+    pub account_username: Option<String>,
     pub game_id: Option<String>,
-    pub game_name: String,
-    pub place_id: i64,
+    pub game_name: Option<String>,
+    pub place_id: Option<i64>,
     pub private_server_id: Option<String>,
     pub private_server_name: Option<String>,
-    pub access_code_ref: Option<String>,
     pub launched_at: String,
 }
 
@@ -30,11 +34,22 @@ pub struct SupervisedInstanceMeta {
 #[serde(rename_all = "camelCase")]
 pub struct SupervisedInstance {
     pub pid: u32,
+    pub start_time_secs: u64,
+    pub started_at: Option<String>,
+    pub instance_id: String,
     pub name: String,
+    pub exe_path: Option<String>,
+    pub status: String,
     pub memory_mb: f64,
     pub cpu_percent: f32,
     pub run_time_secs: u64,
     pub has_window: bool,
+    pub window_title: Option<String>,
+    pub window_rect: Option<ScreenRect>,
+    pub monitor_index: Option<usize>,
+    pub is_minimized: bool,
+    /// `"detected"` | `"supervised"` | `"launched"`
+    pub origin: String,
     pub managed: bool,
     pub account_id: Option<String>,
     pub account_username: Option<String>,
@@ -48,35 +63,32 @@ pub struct SupervisedInstance {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MultiInstanceStatus {
-    pub guard_state: String,
+pub struct LauncherEnvironmentStatus {
+    pub launch_mode: String,
     pub roblox_exe_path: Option<String>,
+    pub active_detected_count: usize,
     pub active_supervised_count: usize,
+    pub has_saved_window_layout: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrivateServerRefKind {
-    DirectLinkCode(String),
-    ShareCode(String),
-}
-
+/// Manages supervised process metadata keyed by `instance_id` (`pid-start_time_secs`)
+/// and stores previous window positions for Workspace Manager undo/restore.
+///
+/// Crucially, `InstanceManager` NEVER triggers its own `sysinfo` scan; it projects
+/// metadata onto the centralized `ProcessSnapshot` owned by `ProcessMonitor`.
 pub struct InstanceManager {
-    guard: MultiInstanceGuard,
-    tracked: Mutex<HashMap<u32, SupervisedInstanceMeta>>,
+    tracked: Mutex<HashMap<String, SupervisedInstanceMeta>>,
+    previous_window_rects: Mutex<Vec<SavedWindowRect>>,
     force_close: AtomicBool,
 }
 
 impl InstanceManager {
     pub fn new() -> Self {
         Self {
-            guard: MultiInstanceGuard::start(),
             tracked: Mutex::new(HashMap::new()),
+            previous_window_rects: Mutex::new(Vec::new()),
             force_close: AtomicBool::new(false),
         }
-    }
-
-    pub fn guard_state(&self) -> String {
-        self.guard.state()
     }
 
     pub fn set_force_close(&self, value: bool) {
@@ -87,64 +99,97 @@ impl InstanceManager {
         self.force_close.load(Ordering::SeqCst)
     }
 
-    pub fn register_instance(&self, pid: u32, meta: SupervisedInstanceMeta) -> Result<(), AppError> {
+    pub fn register_supervised(&self, meta: SupervisedInstanceMeta) -> Result<(), AppError> {
         let mut map = self
             .tracked
             .lock()
             .map_err(|_| AppError::StateLock("No se pudo bloquear mapa de instancias".into()))?;
-        map.insert(pid, meta);
+        map.insert(meta.instance_id.clone(), meta);
         Ok(())
     }
 
-    pub fn get_meta(&self, pid: u32) -> Result<Option<SupervisedInstanceMeta>, AppError> {
-        let map = self
-            .tracked
-            .lock()
-            .map_err(|_| AppError::StateLock("No se pudo bloquear mapa de instancias".into()))?;
-        Ok(map.get(&pid).cloned())
-    }
-
-    pub fn unregister_instance(&self, pid: u32) -> Result<Option<SupervisedInstanceMeta>, AppError> {
-        let mut map = self
-            .tracked
-            .lock()
-            .map_err(|_| AppError::StateLock("No se pudo bloquear mapa de instancias".into()))?;
-        Ok(map.remove(&pid))
-    }
-
-    pub fn list_supervised_instances(
+    pub fn unregister_supervised(
         &self,
-        monitor: &ProcessMonitor,
+        instance_id: &str,
+    ) -> Result<Option<SupervisedInstanceMeta>, AppError> {
+        let mut map = self
+            .tracked
+            .lock()
+            .map_err(|_| AppError::StateLock("No se pudo bloquear mapa de instancias".into()))?;
+        Ok(map.remove(instance_id))
+    }
+
+    pub fn save_previous_window_rects(&self, rects: Vec<SavedWindowRect>) {
+        if let Ok(mut guard) = self.previous_window_rects.lock() {
+            if !rects.is_empty() {
+                *guard = rects;
+            }
+        }
+    }
+
+    pub fn get_previous_window_rects(&self) -> Vec<SavedWindowRect> {
+        self.previous_window_rects
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn has_saved_window_rects(&self) -> bool {
+        self.previous_window_rects
+            .lock()
+            .map(|g| !g.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Projects tracked metadata onto a centralized `ProcessSnapshot` without rescanning the OS.
+    pub fn list_instances_from_snapshot(
+        &self,
+        snapshot: &ProcessSnapshot,
     ) -> Result<Vec<SupervisedInstance>, AppError> {
-        let snapshot = monitor.scan_roblox_processes()?;
-        let live_pids: std::collections::HashSet<u32> =
-            snapshot.processes.iter().map(|p| p.pid).collect();
+        let live_ids: HashSet<&str> = snapshot
+            .processes
+            .iter()
+            .map(|p| p.instance_id.as_str())
+            .collect();
 
         let mut map = self
             .tracked
             .lock()
             .map_err(|_| AppError::StateLock("No se pudo bloquear mapa de instancias".into()))?;
-        map.retain(|pid, _| live_pids.contains(pid));
+        map.retain(|id, _| live_ids.contains(id.as_str()));
 
         let instances = snapshot
             .processes
-            .into_iter()
-            .map(|proc_info: RobloxProcessInfo| {
-                let meta = map.get(&proc_info.pid).cloned();
-                let has_window = win32::find_main_hwnd_for_pid(proc_info.pid).is_some();
+            .iter()
+            .map(|proc_info: &RobloxProcessInfo| {
+                let meta = map.get(&proc_info.instance_id).cloned();
+                let origin = meta
+                    .as_ref()
+                    .map(|m| m.origin.clone())
+                    .unwrap_or_else(|| "detected".to_string());
                 SupervisedInstance {
                     pid: proc_info.pid,
-                    name: proc_info.name,
+                    start_time_secs: proc_info.start_time_secs,
+                    started_at: proc_info.started_at.clone(),
+                    instance_id: proc_info.instance_id.clone(),
+                    name: proc_info.name.clone(),
+                    exe_path: proc_info.exe_path.clone(),
+                    status: proc_info.status.clone(),
                     memory_mb: proc_info.memory_mb,
                     cpu_percent: proc_info.cpu_percent,
                     run_time_secs: proc_info.run_time_secs,
-                    has_window,
+                    has_window: proc_info.has_window,
+                    window_title: proc_info.window_title.clone(),
+                    window_rect: proc_info.window_rect,
+                    monitor_index: proc_info.monitor_index,
+                    is_minimized: proc_info.is_minimized,
+                    origin,
                     managed: meta.is_some(),
-                    account_id: meta.as_ref().map(|m| m.account_id.clone()),
-                    account_username: meta.as_ref().map(|m| m.account_username.clone()),
+                    account_id: meta.as_ref().and_then(|m| m.account_id.clone()),
+                    account_username: meta.as_ref().and_then(|m| m.account_username.clone()),
                     game_id: meta.as_ref().and_then(|m| m.game_id.clone()),
-                    game_name: meta.as_ref().map(|m| m.game_name.clone()),
-                    place_id: meta.as_ref().map(|m| m.place_id),
+                    game_name: meta.as_ref().and_then(|m| m.game_name.clone()),
+                    place_id: meta.as_ref().and_then(|m| m.place_id),
                     private_server_id: meta.as_ref().and_then(|m| m.private_server_id.clone()),
                     private_server_name: meta.as_ref().and_then(|m| m.private_server_name.clone()),
                     launched_at: meta.as_ref().map(|m| m.launched_at.clone()),
@@ -155,17 +200,29 @@ impl InstanceManager {
         Ok(instances)
     }
 
-    pub fn active_supervised_count(&self, monitor: &ProcessMonitor) -> usize {
-        self.list_supervised_instances(monitor)
-            .map(|list| list.len())
+    pub fn active_supervised_count(&self, snapshot: &ProcessSnapshot) -> usize {
+        let live_ids: HashSet<&str> = snapshot
+            .processes
+            .iter()
+            .map(|p| p.instance_id.as_str())
+            .collect();
+        self.tracked
+            .lock()
+            .map(|map| {
+                map.keys()
+                    .filter(|id| live_ids.contains(id.as_str()))
+                    .count()
+            })
             .unwrap_or(0)
     }
 
-    pub fn status(&self, monitor: &ProcessMonitor) -> MultiInstanceStatus {
-        MultiInstanceStatus {
-            guard_state: self.guard_state(),
+    pub fn status(&self, snapshot: &ProcessSnapshot) -> LauncherEnvironmentStatus {
+        LauncherEnvironmentStatus {
+            launch_mode: "official_protocol".to_string(),
             roblox_exe_path: find_roblox_player_exe().map(|p| p.to_string_lossy().to_string()),
-            active_supervised_count: self.active_supervised_count(monitor),
+            active_detected_count: snapshot.total_instances,
+            active_supervised_count: self.active_supervised_count(snapshot),
+            has_saved_window_layout: self.has_saved_window_rects(),
         }
     }
 }
@@ -176,186 +233,245 @@ impl Default for InstanceManager {
     }
 }
 
-/// Locates the most recently modified `RobloxPlayerBeta.exe` in standard Windows install paths.
+/// Locates the standard `RobloxPlayerBeta.exe` installation in `%LOCALAPPDATA%\Roblox\Versions`.
 pub fn find_roblox_player_exe() -> Option<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        roots.push(PathBuf::from(local_app).join("Roblox").join("Versions"));
-    }
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        roots.push(PathBuf::from(pf).join("Roblox").join("Versions"));
-    }
-    if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
-        roots.push(PathBuf::from(pf86).join("Roblox").join("Versions"));
-    }
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    let versions_dir = PathBuf::from(local_app_data)
+        .join("Roblox")
+        .join("Versions");
+    let entries = std::fs::read_dir(&versions_dir).ok()?;
 
-    let mut best: Option<(SystemTime, PathBuf)> = None;
-    for root in roots {
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let candidate = entry.path().join("RobloxPlayerBeta.exe");
-            if !candidate.is_file() {
-                continue;
-            }
-            let modified = candidate
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(UNIX_EPOCH);
-            if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-                best = Some((modified, candidate));
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let exe = path.join("RobloxPlayerBeta.exe");
+            if exe.is_file() {
+                let modified = exe
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                candidates.push((modified, exe));
             }
         }
     }
 
-    best.map(|(_, path)| path)
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next().map(|(_, p)| p)
 }
 
-/// Parses a private server URL or code into either a direct `linkCode` or a modern `share` code.
-pub fn parse_private_server_ref(raw: &str) -> Result<PrivateServerRefKind, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+/// Builds an official `roblox://` deep link URI for explicit user-initiated launch.
+/// Uses strictly official protocol parameters without private cookies or AuthTickets.
+pub fn build_official_roblox_uri(
+    place_id: i64,
+    job_id: Option<&str>,
+    link_code: Option<&str>,
+) -> Result<String, AppError> {
+    if place_id <= 0 {
         return Err(AppError::Validation(
-            "El código o enlace de servidor privado está vacío".into(),
+            "El placeId debe ser un número entero positivo".into(),
         ));
     }
 
-    if let Ok(parsed) = url::Url::parse(trimmed) {
-        let pairs: HashMap<String, String> = parsed
-            .query_pairs()
-            .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
-            .collect();
+    let mut uri = format!("roblox://experiences/start?placeId={}", place_id);
 
-        if let Some(link_code) = pairs.get("privateserverlinkcode").filter(|v| !v.is_empty()) {
-            return Ok(PrivateServerRefKind::DirectLinkCode(link_code.clone()));
-        }
-        if let Some(code) = pairs.get("code").filter(|v| !v.is_empty()) {
-            return Ok(PrivateServerRefKind::ShareCode(code.clone()));
-        }
-    }
-
-    if trimmed.chars().all(|c| c.is_ascii_digit()) {
-        Ok(PrivateServerRefKind::DirectLinkCode(trimmed.to_string()))
-    } else if trimmed.len() >= 16 && trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
-        // Modern share link codes are 32-char hex/alphanumeric tokens
-        Ok(PrivateServerRefKind::ShareCode(trimmed.to_string()))
-    } else {
-        Ok(PrivateServerRefKind::DirectLinkCode(trimmed.to_string()))
-    }
-}
-
-/// Builds the exact PlaceLauncher URL expected by RobloxPlayerBeta.exe.
-pub fn build_place_launcher_url(
-    place_id: i64,
-    link_code: Option<&str>,
-    job_id: Option<&str>,
-    tracker_id: u64,
-) -> String {
-    const BASE: &str = "https://assetgame.roblox.com/game/PlaceLauncher.ashx";
     if let Some(code) = link_code.map(str::trim).filter(|s| !s.is_empty()) {
-        return format!(
-            "{}?request=RequestPrivateGame&placeId={}&linkCode={}",
-            BASE, place_id, code
-        );
+        let clean_code = extract_clean_link_code(code)?;
+        uri.push_str("&linkCode=");
+        uri.push_str(&clean_code);
+    } else if let Some(job) = job_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if !job
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(AppError::Validation(
+                "El jobId contiene caracteres inválidos".into(),
+            ));
+        }
+        uri.push_str("&gameInstanceId=");
+        uri.push_str(job);
     }
-    if let Some(job) = job_id.map(str::trim).filter(|s| !s.is_empty()) {
-        return format!(
-            "{}?request=RequestGameJob&browserTrackerId={}&placeId={}&gameId={}&isPlayTogetherGame=false",
-            BASE, tracker_id, place_id, job
-        );
-    }
-    format!(
-        "{}?request=RequestGame&browserTrackerId={}&placeId={}&isPlayTogetherGame=false",
-        BASE, tracker_id, place_id
-    )
+
+    Ok(uri)
 }
 
-pub fn generate_browser_tracker_id() -> u64 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(100_000_000_000);
-    100_000_000_000 + (nanos % 899_999_999_999)
+fn extract_clean_link_code(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|_| AppError::Validation("URL de servidor privado inválida".into()))?;
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        if !host.ends_with("roblox.com") {
+            return Err(AppError::Validation(
+                "El enlace de servidor privado debe pertenecer a roblox.com".into(),
+            ));
+        }
+        for (k, v) in parsed.query_pairs() {
+            if k.eq_ignore_ascii_case("privateServerLinkCode")
+                || k.eq_ignore_ascii_case("linkCode")
+                || k.eq_ignore_ascii_case("code")
+            {
+                let val = v.trim();
+                if !val.is_empty()
+                    && val
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return Ok(val.to_string());
+                }
+            }
+        }
+        return Err(AppError::Validation(
+            "No se encontró un código de servidor privado válido en la URL".into(),
+        ));
+    }
+
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Ok(trimmed.to_string())
+    } else {
+        Err(AppError::Validation(
+            "El código de servidor privado contiene caracteres no permitidos".into(),
+        ))
+    }
 }
 
-/// Spawns `RobloxPlayerBeta.exe` directly with the single-use `AuthTicket`.
-/// Never logs or persists the ticket.
-pub fn spawn_roblox_client(
-    auth_ticket: &str,
-    place_launcher_url: &str,
-    tracker_id: u64,
-) -> Result<u32, AppError> {
-    let exe_path = find_roblox_player_exe().ok_or_else(|| {
-        AppError::Launcher(
-            "No se encontró RobloxPlayerBeta.exe en %LOCALAPPDATA%\\Roblox\\Versions. Instala o abre Roblox una vez primero."
-                .into(),
-        )
-    })?;
+/// Launches the official Roblox client via the OS protocol handler (`roblox://`).
+/// Requires explicit user action; never bypasses client restrictions or injects tokens.
+#[cfg(windows)]
+pub fn launch_official_roblox_uri(uri: &str) -> Result<(), AppError> {
+    if !uri.starts_with("roblox://") {
+        return Err(AppError::Validation(
+            "Solo se permite abrir URIs oficiales con esquema roblox://".into(),
+        ));
+    }
 
-    let launch_time_ms = Utc::now().timestamp_millis();
-
-    let child = Command::new(&exe_path)
-        .arg("--app")
-        .arg("-t")
-        .arg(auth_ticket)
-        .arg("-j")
-        .arg(place_launcher_url)
-        .arg("-b")
-        .arg(tracker_id.to_string())
-        .arg(format!("--launchtime={}", launch_time_ms))
-        .arg("--rloc")
-        .arg("en_us")
-        .arg("--gloc")
-        .arg("en_us")
-        .spawn()
+    let status = Command::new("cmd")
+        .args(["/C", "start", "", uri])
+        .status()
         .map_err(|err| {
-            AppError::Launcher(format!("No se pudo iniciar RobloxPlayerBeta.exe: {}", err))
+            AppError::Launcher(format!(
+                "No se pudo invocar el protocolo oficial roblox:// en Windows: {}",
+                err
+            ))
         })?;
 
-    Ok(child.id())
+    if !status.success() {
+        return Err(AppError::Launcher(
+            "Windows no pudo abrir el protocolo roblox://. Verifica que Roblox esté instalado en %LOCALAPPDATA%\\Roblox\\Versions."
+                .into(),
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn launch_official_roblox_uri(uri: &str) -> Result<(), AppError> {
+    if !uri.starts_with("roblox://") {
+        return Err(AppError::Validation(
+            "Solo se permite abrir URIs oficiales con esquema roblox://".into(),
+        ));
+    }
+    Err(AppError::Launcher(
+        "El lanzamiento del cliente de escritorio de Roblox solo está disponible en Windows."
+            .into(),
+    ))
+}
+
+pub fn now_iso() -> String {
+    Utc::now().to_rfc3339()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{build_place_launcher_url, parse_private_server_ref, PrivateServerRefKind};
+    use super::{build_official_roblox_uri, InstanceManager, SupervisedInstanceMeta};
+    use crate::modules::process_monitor::{ProcessIdentity, ProcessSnapshot, RobloxProcessInfo};
 
     #[test]
-    fn builds_public_job_and_private_place_launcher_urls() {
-        let pub_url = build_place_launcher_url(4924922222, None, None, 123456);
+    fn builds_official_roblox_uris_and_rejects_invalid_inputs() {
+        let base = build_official_roblox_uri(2753915549, None, None).expect("base uri");
+        assert_eq!(base, "roblox://experiences/start?placeId=2753915549");
+
+        let with_job =
+            build_official_roblox_uri(2753915549, Some("abc-123_XYZ"), None).expect("job uri");
         assert_eq!(
-            pub_url,
-            "https://assetgame.roblox.com/game/PlaceLauncher.ashx?request=RequestGame&browserTrackerId=123456&placeId=4924922222&isPlayTogetherGame=false"
+            with_job,
+            "roblox://experiences/start?placeId=2753915549&gameInstanceId=abc-123_XYZ"
         );
 
-        let priv_url = build_place_launcher_url(4924922222, Some("998877"), None, 123456);
+        let with_url = build_official_roblox_uri(
+            2753915549,
+            None,
+            Some("https://www.roblox.com/games/2753915549?privateServerLinkCode=99887766"),
+        )
+        .expect("private server uri");
         assert_eq!(
-            priv_url,
-            "https://assetgame.roblox.com/game/PlaceLauncher.ashx?request=RequestPrivateGame&placeId=4924922222&linkCode=998877"
+            with_url,
+            "roblox://experiences/start?placeId=2753915549&linkCode=99887766"
         );
 
-        let job_url = build_place_launcher_url(4924922222, None, Some("abc-job"), 123456);
-        assert!(job_url.contains("request=RequestGameJob"));
-        assert!(job_url.contains("gameId=abc-job"));
+        assert!(build_official_roblox_uri(0, None, None).is_err());
+        assert!(build_official_roblox_uri(100, Some("bad;cmd"), None).is_err());
+        assert!(build_official_roblox_uri(100, None, Some("https://evil.example/x")).is_err());
     }
 
     #[test]
-    fn parses_legacy_and_modern_private_server_links() {
-        assert_eq!(
-            parse_private_server_ref("https://www.roblox.com/games/4924922222?privateServerLinkCode=1234567890")
-                .expect("legacy url"),
-            PrivateServerRefKind::DirectLinkCode("1234567890".into())
-        );
+    fn projects_supervised_metadata_by_instance_id_without_pid_reuse_collision() {
+        let mgr = InstanceManager::new();
+        let id1 = ProcessIdentity::build_instance_id(5000, 1700000001);
+        mgr.register_supervised(SupervisedInstanceMeta {
+            instance_id: id1.clone(),
+            pid: 5000,
+            start_time_secs: 1700000001,
+            exe_path: Some("C:\\Roblox\\RobloxPlayerBeta.exe".into()),
+            origin: "supervised".into(),
+            account_id: None,
+            account_username: Some("PlayerOne".into()),
+            game_id: None,
+            game_name: Some("Blox Fruits".into()),
+            place_id: Some(2753915549),
+            private_server_id: None,
+            private_server_name: None,
+            launched_at: "2026-01-01T00:00:00Z".into(),
+        })
+        .expect("register");
 
-        assert_eq!(
-            parse_private_server_ref("https://www.roblox.com/share?code=a1b2c3d4e5f6g7h8i9j0&type=Server")
-                .expect("share url"),
-            PrivateServerRefKind::ShareCode("a1b2c3d4e5f6g7h8i9j0".into())
-        );
+        // Same PID 5000, DIFFERENT start_time_secs -> must NOT inherit PlayerOne metadata!
+        let reused_snapshot = ProcessSnapshot {
+            scanned_at: "2026-01-01T01:00:00Z".into(),
+            total_instances: 1,
+            total_memory_mb: 512.0,
+            total_cpu_percent: 4.5,
+            scan_duration_ms: 8,
+            cpu_normalization_cores: 8,
+            processes: vec![RobloxProcessInfo {
+                pid: 5000,
+                start_time_secs: 1700099999,
+                started_at: None,
+                instance_id: ProcessIdentity::build_instance_id(5000, 1700099999),
+                name: "RobloxPlayerBeta.exe".into(),
+                exe_path: None,
+                status: "running".into(),
+                memory_mb: 512.0,
+                cpu_percent: 4.5,
+                run_time_secs: 10,
+                has_window: true,
+                window_title: Some("Roblox".into()),
+                window_rect: None,
+                monitor_index: Some(0),
+                is_minimized: false,
+            }],
+        };
 
-        assert_eq!(
-            parse_private_server_ref("8877665544").expect("digits"),
-            PrivateServerRefKind::DirectLinkCode("8877665544".into())
-        );
+        let list = mgr
+            .list_instances_from_snapshot(&reused_snapshot)
+            .expect("list");
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].managed);
+        assert_eq!(list[0].origin, "detected");
+        assert!(list[0].account_username.is_none());
     }
 }

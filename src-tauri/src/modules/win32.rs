@@ -1,7 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use std::thread::JoinHandle;
-
 use serde::{Deserialize, Serialize};
 
 use crate::errors::AppError;
@@ -39,6 +35,25 @@ pub struct MonitorInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    pub pid: u32,
+    pub hwnd: isize,
+    pub title: String,
+    pub rect: ScreenRect,
+    pub monitor_index: Option<usize>,
+    pub is_minimized: bool,
+    pub is_hung: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedWindowRect {
+    pub pid: u32,
+    pub rect: ScreenRect,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GridLayoutOptions {
     pub cols: Option<usize>,
     pub rows: Option<usize>,
@@ -48,8 +63,17 @@ pub struct GridLayoutOptions {
     pub span_all_monitors: Option<bool>,
 }
 
-/// Computes target window rectangles for `n` Roblox windows inside `area`,
-/// mirroring Roblox-MultiHub's `WindowLayout.cs` 3:2 auto-grid and overlap fallback.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseProcessResult {
+    pub pid: u32,
+    pub closed: bool,
+    pub method: String,
+    pub message: String,
+}
+
+/// Computes target window rectangles for `n` windows inside `area` using an adaptive
+/// 3:2 grid heuristic with graceful overlap fallback when windows exceed minimum size.
 pub fn compute_grid_rects(
     n: usize,
     area: ScreenRect,
@@ -109,7 +133,6 @@ pub fn compute_grid_rects(
             });
         }
     } else {
-        // Overlap fallback when too many windows for a single screen
         let ow = ROBLOX_MIN_WINDOW_W.min(inner.width()).max(320);
         let oh = ROBLOX_MIN_WINDOW_H.min(inner.height()).max(240);
         for i in 0..n {
@@ -177,120 +200,6 @@ pub fn compute_grid_dimensions(
     }
 }
 
-/// Holds Roblox's Windows single-instance synchronization objects (`ROBLOX_singletonEvent` +
-/// `ROBLOX_singletonMutex`) on a dedicated OS thread without injecting into any process.
-pub struct MultiInstanceGuard {
-    stop_flag: Arc<AtomicBool>,
-    state: Arc<RwLock<String>>,
-    _worker: Option<JoinHandle<()>>,
-}
-
-impl MultiInstanceGuard {
-    pub fn start() -> Self {
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(RwLock::new("starting".to_string()));
-
-        #[cfg(windows)]
-        let worker = {
-            let stop = Arc::clone(&stop_flag);
-            let st = Arc::clone(&state);
-            Some(std::thread::spawn(move || {
-                run_windows_mutex_guard(stop, st);
-            }))
-        };
-
-        #[cfg(not(windows))]
-        let worker = {
-            if let Ok(mut guard) = state.write() {
-                *guard = "unsupported".to_string();
-            }
-            None
-        };
-
-        Self {
-            stop_flag,
-            state,
-            _worker: worker,
-        }
-    }
-
-    pub fn state(&self) -> String {
-        self.state
-            .read()
-            .map(|s| s.clone())
-            .unwrap_or_else(|_| "unknown".to_string())
-    }
-}
-
-impl Drop for MultiInstanceGuard {
-    fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::SeqCst);
-    }
-}
-
-#[cfg(windows)]
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-#[cfg(windows)]
-fn run_windows_mutex_guard(stop: Arc<AtomicBool>, state: Arc<RwLock<String>>) {
-    use std::ptr;
-    use std::time::Duration;
-    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, TRUE, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{
-        CreateEventW, CreateMutexW, ReleaseMutex, WaitForSingleObject,
-    };
-
-    const WAIT_ABANDONED_CODE: u32 = 0x0000_0080;
-
-    let event_name = to_wide_null("ROBLOX_singletonEvent");
-    let mutex_name = to_wide_null("ROBLOX_singletonMutex");
-
-    let ev_handle = unsafe { CreateEventW(ptr::null(), TRUE, FALSE, event_name.as_ptr()) };
-    let mutex_handle = unsafe { CreateMutexW(ptr::null(), FALSE, mutex_name.as_ptr()) };
-
-    if mutex_handle.is_null() {
-        if let Ok(mut s) = state.write() {
-            *s = "error".to_string();
-        }
-        if !ev_handle.is_null() {
-            unsafe { CloseHandle(ev_handle) };
-        }
-        return;
-    }
-
-    let mut owned = false;
-    while !stop.load(Ordering::SeqCst) {
-        if !owned {
-            let wait_res = unsafe { WaitForSingleObject(mutex_handle, 400) };
-            if wait_res == WAIT_OBJECT_0 || wait_res == WAIT_ABANDONED_CODE {
-                owned = true;
-                if let Ok(mut s) = state.write() {
-                    *s = "active".to_string();
-                }
-            } else if let Ok(mut s) = state.write() {
-                *s = "waiting".to_string();
-            }
-        } else {
-            std::thread::sleep(Duration::from_millis(300));
-        }
-    }
-
-    if owned {
-        unsafe { ReleaseMutex(mutex_handle) };
-    }
-    unsafe {
-        CloseHandle(mutex_handle);
-        if !ev_handle.is_null() {
-            CloseHandle(ev_handle);
-        }
-    }
-    if let Ok(mut s) = state.write() {
-        *s = "off".to_string();
-    }
-}
-
 #[cfg(windows)]
 pub fn find_main_hwnd_for_pid(target_pid: u32) -> Option<isize> {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
@@ -312,7 +221,7 @@ pub fn find_main_hwnd_for_pid(target_pid: u32) -> Option<isize> {
             && GetWindow(hwnd, GW_OWNER).is_null()
         {
             ctx.found = Some(hwnd as isize);
-            return 0; // stop enumeration
+            return 0;
         }
         1
     }
@@ -329,6 +238,74 @@ pub fn find_main_hwnd_for_pid(target_pid: u32) -> Option<isize> {
 
 #[cfg(not(windows))]
 pub fn find_main_hwnd_for_pid(_target_pid: u32) -> Option<isize> {
+    None
+}
+
+#[cfg(windows)]
+pub fn get_window_info_for_pid(pid: u32) -> Option<WindowInfo> {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, GetWindowTextW, IsHungAppWindow, IsIconic,
+    };
+
+    let hwnd_val = find_main_hwnd_for_pid(pid)?;
+    let hwnd = hwnd_val as HWND;
+
+    let mut raw_rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let has_rect = unsafe { GetWindowRect(hwnd, &mut raw_rect) != 0 };
+    if !has_rect {
+        return None;
+    }
+
+    let mut title_buf = [0u16; 256];
+    let title_len = unsafe { GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32) };
+    let title = if title_len > 0 {
+        String::from_utf16_lossy(&title_buf[..title_len as usize])
+    } else {
+        String::new()
+    };
+
+    let is_minimized = unsafe { IsIconic(hwnd) != 0 };
+    let is_hung = unsafe { IsHungAppWindow(hwnd) != 0 };
+
+    let rect = ScreenRect {
+        left: raw_rect.left,
+        top: raw_rect.top,
+        right: raw_rect.right,
+        bottom: raw_rect.bottom,
+    };
+
+    let center_x = (rect.left + rect.right) / 2;
+    let center_y = (rect.top + rect.bottom) / 2;
+    let monitors = enumerate_monitors();
+    let monitor_index = monitors
+        .iter()
+        .find(|m| {
+            center_x >= m.work_area.left
+                && center_x <= m.work_area.right
+                && center_y >= m.work_area.top
+                && center_y <= m.work_area.bottom
+        })
+        .map(|m| m.index);
+
+    Some(WindowInfo {
+        pid,
+        hwnd: hwnd_val,
+        title,
+        rect,
+        monitor_index,
+        is_minimized,
+        is_hung,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn get_window_info_for_pid(_pid: u32) -> Option<WindowInfo> {
     None
 }
 
@@ -381,10 +358,14 @@ pub fn focus_window_by_pid(_pid: u32) -> Result<bool, AppError> {
     ))
 }
 
+/// Closes a verified Roblox process gracefully via `WM_CLOSE`, waits up to 2.5s to confirm
+/// termination, and only invokes `TerminateProcess` when `force == true`.
 #[cfg(windows)]
-pub fn close_process_by_pid(pid: u32) -> Result<bool, AppError> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+pub fn close_process_safely(pid: u32, force: bool) -> Result<CloseProcessResult, AppError> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
     if let Some(hwnd_val) = find_main_hwnd_for_pid(pid) {
@@ -393,17 +374,70 @@ pub fn close_process_by_pid(pid: u32) -> Result<bool, AppError> {
         }
     }
 
-    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    let access = if force {
+        PROCESS_SYNCHRONIZE | PROCESS_TERMINATE
+    } else {
+        PROCESS_SYNCHRONIZE
+    };
+
+    let handle = unsafe { OpenProcess(access, 0, pid) };
     if handle.is_null() {
-        return Ok(false);
+        return Ok(CloseProcessResult {
+            pid,
+            closed: true,
+            method: "already_exited".to_string(),
+            message: format!("El proceso PID {} ya había finalizado.", pid),
+        });
     }
+
+    let wait_res = unsafe { WaitForSingleObject(handle, 2_500) };
+    if wait_res == WAIT_OBJECT_0 {
+        unsafe { CloseHandle(handle) };
+        return Ok(CloseProcessResult {
+            pid,
+            closed: true,
+            method: "graceful_wm_close".to_string(),
+            message: format!("Instancia PID {} cerrada de forma ordenada.", pid),
+        });
+    }
+
+    if !force {
+        unsafe { CloseHandle(handle) };
+        return Ok(CloseProcessResult {
+            pid,
+            closed: false,
+            method: "graceful_timeout".to_string(),
+            message: format!(
+                "La instancia PID {} no respondió al cierre gradual. Usa cierre forzado con confirmación si deseas terminarla.",
+                pid
+            ),
+        });
+    }
+
     let terminated = unsafe { TerminateProcess(handle, 0) != 0 };
+    if terminated {
+        unsafe { WaitForSingleObject(handle, 1_500) };
+    }
     unsafe { CloseHandle(handle) };
-    Ok(terminated)
+
+    Ok(CloseProcessResult {
+        pid,
+        closed: terminated,
+        method: if terminated {
+            "force_terminate".to_string()
+        } else {
+            "force_failed".to_string()
+        },
+        message: if terminated {
+            format!("Instancia PID {} finalizada mediante cierre forzado confirmado.", pid)
+        } else {
+            format!("No se pudo finalizar el proceso PID {}.", pid)
+        },
+    })
 }
 
 #[cfg(not(windows))]
-pub fn close_process_by_pid(_pid: u32) -> Result<bool, AppError> {
+pub fn close_process_safely(_pid: u32, _force: bool) -> Result<CloseProcessResult, AppError> {
     Err(AppError::Win32(
         "El cierre de procesos Win32 solo está disponible en Windows".into(),
     ))
@@ -488,6 +522,59 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     }]
 }
 
+pub fn capture_window_positions(pids: &[u32]) -> Vec<SavedWindowRect> {
+    pids.iter()
+        .filter_map(|&pid| {
+            get_window_info_for_pid(pid).map(|info| SavedWindowRect {
+                pid,
+                rect: info.rect,
+            })
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn restore_window_positions(saved: &[SavedWindowRect]) -> Result<usize, AppError> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSENDCHANGING, SWP_NOZORDER,
+        SW_RESTORE,
+    };
+
+    let mut restored = 0usize;
+    for item in saved {
+        if let Some(hwnd_val) = find_main_hwnd_for_pid(item.pid) {
+            let hwnd = hwnd_val as HWND;
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                let ok = SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    item.rect.left,
+                    item.rect.top,
+                    item.rect.width().max(200),
+                    item.rect.height().max(150),
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                );
+                if ok != 0 {
+                    restored += 1;
+                }
+            }
+        }
+    }
+    Ok(restored)
+}
+
+#[cfg(not(windows))]
+pub fn restore_window_positions(_saved: &[SavedWindowRect]) -> Result<usize, AppError> {
+    Err(AppError::Win32(
+        "La restauración de posiciones Win32 solo está disponible en Windows".into(),
+    ))
+}
+
 #[cfg(windows)]
 pub fn apply_grid_layout(pids: &[u32], opts: &GridLayoutOptions) -> Result<usize, AppError> {
     use std::ptr;
@@ -512,7 +599,7 @@ pub fn apply_grid_layout(pids: &[u32], opts: &GridLayoutOptions) -> Result<usize
         return Ok(0);
     }
 
-    let gap = opts.gap.unwrap_or(6);
+    let gap = opts.gap.unwrap_or(8);
     let margin = opts.margin.unwrap_or(8);
     let span_all = opts.span_all_monitors.unwrap_or(false) && monitors.len() > 1;
 
@@ -551,10 +638,14 @@ pub fn apply_grid_layout(pids: &[u32], opts: &GridLayoutOptions) -> Result<usize
             }
         }
     } else {
-        let mon_idx = opts.monitor_index.unwrap_or(0).min(monitors.len() - 1);
+        let mon_idx = opts
+            .monitor_index
+            .unwrap_or(0)
+            .min(monitors.len().saturating_sub(1));
+        let mon = &monitors[mon_idx];
         let rects = compute_grid_rects(
             hwnds.len(),
-            monitors[mon_idx].work_area,
+            mon.work_area,
             opts.cols,
             opts.rows,
             gap,
@@ -596,7 +687,7 @@ mod tests {
     use super::{compute_grid_dimensions, compute_grid_rects, ScreenRect};
 
     #[test]
-    fn computes_2x2_grid_for_four_windows_on_1080p() {
+    fn computes_balanced_grid_for_four_windows_on_1080p() {
         let area = ScreenRect {
             left: 0,
             top: 0,
@@ -606,23 +697,24 @@ mod tests {
         let (cols, rows) = compute_grid_dimensions(4, area, 8, None, None);
         assert_eq!((cols, rows), (2, 2));
 
-        let rects = compute_grid_rects(4, area, None, None, 8, 10);
+        let rects = compute_grid_rects(4, area, None, None, 8, 8);
         assert_eq!(rects.len(), 4);
-        assert!(rects[0].left >= 10);
-        assert!(rects[1].left > rects[0].right);
-        assert!(rects[2].top > rects[0].bottom);
-        assert!(rects[3].right <= 1910);
+        assert!(rects.iter().all(|r| r.width() > 900 && r.height() > 480));
+        assert!(rects[0].right < rects[1].left);
+        assert!(rects[0].bottom < rects[2].top);
     }
 
     #[test]
-    fn honors_custom_columns_and_rows() {
+    fn respects_explicit_columns_and_margins() {
         let area = ScreenRect {
             left: 0,
             top: 0,
             right: 2560,
             bottom: 1400,
         };
-        let (cols, rows) = compute_grid_dimensions(5, area, 6, Some(3), None);
-        assert_eq!((cols, rows), (3, 2));
+        let rects = compute_grid_rects(3, area, Some(3), Some(1), 10, 20);
+        assert_eq!(rects.len(), 3);
+        assert_eq!(rects[0].left, 20);
+        assert_eq!(rects[0].top, 20);
     }
 }

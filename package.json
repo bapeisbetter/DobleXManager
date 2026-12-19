@@ -1,8 +1,8 @@
 {
   "name": "doble-x-manager",
   "private": true,
-  "version": "0.1.0",
-  "description": "Doble X Manager — Aplicación de escritorio para administrar múltiples cuentas e instancias de Roblox",
+  "version": "0.3.0-beta.1",
+  "description": "Doble X Manager — Suite profesional de escritorio para supervisar y organizar Roblox y ventanas en Windows",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -1,13 +1,15 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   Activity,
-  AppWindow,
-  ArrowUpRight,
   Cpu,
+  Database,
   Gamepad2,
-  Monitor,
+  Gauge,
+  HardDrive,
+  LayoutGrid,
+  Play,
   RefreshCw,
-  ScrollText,
+  ShieldCheck,
   Users,
 } from "lucide-react";
 import {
@@ -18,235 +20,239 @@ import {
   CardHeader,
   EmptyState,
   LoadingState,
+  MetricsChart,
 } from "@/components";
-import { useAppStore } from "@/hooks/useAppStore";
-import { backendService, extractErrorMessage } from "@/services/tauriClient";
-import type { NavSectionId } from "@/types/navigation";
+import {
+  useAccounts,
+  useAppShell,
+  useGames,
+  useLogs,
+  useProcesses,
+  useWorkspace,
+} from "@/hooks/useAppStore";
 
-function formatTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleTimeString("es-MX", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+function formatMonitorState(state: string): { label: string; variant: "success" | "info" | "warning" | "danger" | "neutral" } {
+  switch (state) {
+    case "active":
+      return { label: "Activo", variant: "success" };
+    case "idle":
+      return { label: "Segundo plano (Idle)", variant: "info" };
+    case "paused_minimized":
+      return { label: "Pausado (Minimizado)", variant: "warning" };
+    case "error_backoff":
+      return { label: "Backoff por error", variant: "danger" };
+    default:
+      return { label: "Detenido", variant: "neutral" };
+  }
 }
 
-const MODULE_SHORTCUTS: Array<{
-  id: NavSectionId;
-  title: string;
-  description: string;
-  badge: string;
-}> = [
-  {
-    id: "open-roblox",
-    title: "Open Roblox",
-    description: "Lanzamiento multi-instancia autenticado",
-    badge: "Activo",
-  },
-  {
-    id: "accounts",
-    title: "Accounts",
-    description: "Cuentas, grupos y credenciales DPAPI",
-    badge: "Activo",
-  },
-  {
-    id: "overview",
-    title: "Overview",
-    description: "Supervisión en vivo y Win32 Grid",
-    badge: "Activo",
-  },
-  {
-    id: "games",
-    title: "Games",
-    description: "Catálogo, favoritos y búsqueda Roblox",
-    badge: "Activo",
-  },
-  {
-    id: "private-servers",
-    title: "Private Servers",
-    description: "Enlaces VIP y códigos vinculados",
-    badge: "Activo",
-  },
-  {
-    id: "logs",
-    title: "Logs",
-    description: "Historial persistente SQLite",
-    badge: "Activo",
-  },
-  {
-    id: "settings",
-    title: "Settings",
-    description: "Preferencias y diagnóstico",
-    badge: "Activo",
-  },
-];
-
 export const DashboardPage: React.FC = () => {
+  const { dashboardSummary, systemInfo, bootstrapping, setActiveSection } = useAppShell();
   const {
-    dashboardSummary,
-    systemInfo,
+    processSnapshot,
     supervisedInstances,
-    backendMode,
-    isInitializing,
-    isScanning,
-    triggerProcessScan,
-    setActiveSection,
-    pushNotification,
-  } = useAppStore();
+    selfTelemetry,
+    metricsHistory,
+    scanning,
+    scanProcesses,
+  } = useProcesses();
+  const { accounts, accountGroups } = useAccounts();
+  const { games, privateServers } = useGames();
+  const { workspaceProfiles } = useWorkspace();
+  const { logs } = useLogs();
 
-  if (isInitializing && !dashboardSummary) {
-    return (
-      <Card>
-        <CardBody>
-          <LoadingState label="Inicializando métricas y estado del sistema..." />
-        </CardBody>
-      </Card>
-    );
+  const cpuSeries = useMemo(
+    () => metricsHistory.map((pt) => ({ label: pt.timestamp, value: pt.totalCpuPercent })),
+    [metricsHistory],
+  );
+  const ramSeries = useMemo(
+    () => metricsHistory.map((pt) => ({ label: pt.timestamp, value: pt.totalMemoryMb })),
+    [metricsHistory],
+  );
+  const appRamSeries = useMemo(
+    () => metricsHistory.map((pt) => ({ label: pt.timestamp, value: pt.appMemoryMb })),
+    [metricsHistory],
+  );
+
+  if (bootstrapping && !dashboardSummary) {
+    return <LoadingState label="Cargando telemetría y resumen operativo..." />;
   }
 
-  const counts = dashboardSummary?.counts ?? {
-    accounts: 0,
-    groups: 0,
-    games: 0,
-    privateServers: 0,
-    activityLogs: 0,
-  };
-
-  const snapshot = dashboardSummary?.processSnapshot;
-  const activeInstances =
-    supervisedInstances.length > 0
-      ? supervisedInstances.length
-      : (snapshot?.totalInstances ?? 0);
-  const totalMemoryMb =
-    supervisedInstances.length > 0
-      ? supervisedInstances.reduce((sum, item) => sum + item.memoryMb, 0)
-      : (snapshot?.totalMemoryMb ?? 0);
-  const recentActivity = dashboardSummary?.recentActivity ?? [];
-
-  const handleFocusInstance = async (pid: number) => {
-    try {
-      await backendService.focusInstance(pid);
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "No se pudo enfocar la ventana",
-        message: extractErrorMessage(err),
-      });
-    }
-  };
+  const snapshot = processSnapshot ?? dashboardSummary?.processSnapshot;
+  const telemetry = selfTelemetry ?? dashboardSummary?.selfTelemetry;
+  const monBadge = formatMonitorState(telemetry?.monitorState ?? "stopped");
+  const recentLogs = logs.slice(0, 6);
 
   return (
-    <>
-      <div className="dx-stats-grid" aria-label="Resumen de estadísticas">
-        <Card className="dx-stat-card">
-          <div className="dx-stat-card__top">
-            <span>Cuentas registradas</span>
-            <span className="dx-stat-card__icon" aria-hidden="true">
-              <Users size={16} />
-            </span>
-          </div>
-          <div className="dx-stat-card__value">{counts.accounts}</div>
-          <div className="dx-stat-card__meta">
-            {counts.groups} grupo(s) en SQLite local
-          </div>
+    <div className="dx-page-stack">
+      <div className="dx-kpi-grid">
+        <Card>
+          <CardBody>
+            <div className="dx-kpi-item">
+              <div className="dx-kpi-item__top">
+                <span className="dx-kpi-item__label">Procesos Roblox</span>
+                <Activity size={16} color="var(--accent-primary)" />
+              </div>
+              <div className="dx-kpi-item__value">{snapshot?.totalInstances ?? 0}</div>
+              <div className="dx-kpi-item__meta">
+                {supervisedInstances.filter((i) => i.managed).length} supervisado(s) · Escaneo{" "}
+                {snapshot?.scanDurationMs ?? 0} ms
+              </div>
+            </div>
+          </CardBody>
         </Card>
 
-        <Card className="dx-stat-card">
-          <div className="dx-stat-card__top">
-            <span>Instancias activas</span>
-            <span className="dx-stat-card__icon" aria-hidden="true">
-              <Activity size={16} />
-            </span>
-          </div>
-          <div className="dx-stat-card__value">{activeInstances}</div>
-          <div className="dx-stat-card__meta">
-            {activeInstances > 0
-              ? `${totalMemoryMb.toFixed(1)} MB en uso`
-              : "Sin procesos RobloxPlayerBeta activos"}
-          </div>
+        <Card>
+          <CardBody>
+            <div className="dx-kpi-item">
+              <div className="dx-kpi-item__top">
+                <span className="dx-kpi-item__label">CPU Roblox (Normalizado)</span>
+                <Cpu size={16} color="#38BDF8" />
+              </div>
+              <div className="dx-kpi-item__value">
+                {(snapshot?.totalCpuPercent ?? 0).toFixed(1)}%
+              </div>
+              <div className="dx-kpi-item__meta">
+                Escala 0–100% ({snapshot?.cpuNormalizationCores ?? 1} núcleos lógicos)
+              </div>
+            </div>
+          </CardBody>
         </Card>
 
-        <Card className="dx-stat-card">
-          <div className="dx-stat-card__top">
-            <span>Juegos y servidores</span>
-            <span className="dx-stat-card__icon" aria-hidden="true">
-              <Gamepad2 size={16} />
-            </span>
-          </div>
-          <div className="dx-stat-card__value">{counts.games}</div>
-          <div className="dx-stat-card__meta">
-            {counts.privateServers} servidor(es) privado(s)
-          </div>
+        <Card>
+          <CardBody>
+            <div className="dx-kpi-item">
+              <div className="dx-kpi-item__top">
+                <span className="dx-kpi-item__label">RAM Roblox Total</span>
+                <HardDrive size={16} color="#A855F7" />
+              </div>
+              <div className="dx-kpi-item__value">
+                {(snapshot?.totalMemoryMb ?? 0).toFixed(0)} MB
+              </div>
+              <div className="dx-kpi-item__meta">
+                DobleXManager: {(telemetry?.appMemoryMb ?? 0).toFixed(1)} MB ·{" "}
+                {(telemetry?.appCpuPercent ?? 0).toFixed(1)}% CPU
+              </div>
+            </div>
+          </CardBody>
         </Card>
 
-        <Card className="dx-stat-card">
-          <div className="dx-stat-card__top">
-            <span>Eventos registrados</span>
-            <span className="dx-stat-card__icon" aria-hidden="true">
-              <ScrollText size={16} />
-            </span>
-          </div>
-          <div className="dx-stat-card__value">{counts.activityLogs}</div>
-          <div className="dx-stat-card__meta">Historial local sanitizado</div>
+        <Card>
+          <CardBody>
+            <div className="dx-kpi-item">
+              <div className="dx-kpi-item__top">
+                <span className="dx-kpi-item__label">Catálogo Local (SQLite v{systemInfo?.schemaVersion ?? 3})</span>
+                <Database size={16} color="#22C55E" />
+              </div>
+              <div className="dx-kpi-item__value">{accounts.length + games.length}</div>
+              <div className="dx-kpi-item__meta">
+                {accounts.length} cuentas ({accountGroups.length} grupos) · {games.length} juegos ·{" "}
+                {privateServers.length} privados · {workspaceProfiles.length} workspaces
+              </div>
+            </div>
+          </CardBody>
         </Card>
       </div>
 
-      <div className="dx-dashboard-grid">
+      <div className="dx-charts-grid">
+        <MetricsChart
+          title="CPU Total Roblox"
+          subtitle="Serie histórica normalizada por núcleos"
+          unit="%"
+          color="#38BDF8"
+          points={cpuSeries}
+          maxDomain={100}
+        />
+        <MetricsChart
+          title="Memoria RAM Roblox"
+          subtitle="Consumo acumulado de instancias"
+          unit=" MB"
+          color="#8B35E8"
+          points={ramSeries}
+        />
+        <MetricsChart
+          title="Autotelemetría DobleXManager"
+          subtitle={`Monitor ${monBadge.label} · ${telemetry?.totalScans ?? 0} escaneos`}
+          unit=" MB"
+          color="#22C55E"
+          points={appRamSeries}
+        />
+      </div>
+
+      <div className="dx-two-col">
         <Card>
           <CardHeader
-            title="Estado general del sistema"
-            subtitle="Diagnóstico en tiempo real del núcleo Tauri 2, SQLite y monitor de procesos"
+            title="Estado del Motor y Accesos Rápidos"
+            subtitle="Monitorización centralizada de escaneo único y lanzamiento oficial"
             action={
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={isScanning}
-                onClick={() => void triggerProcessScan()}
-                leftIcon={<RefreshCw size={14} />}
-              >
-                Escanear procesos
-              </Button>
+              <Badge variant={monBadge.variant}>{monBadge.label}</Badge>
             }
           />
           <CardBody>
-            <div className="dx-status-list">
-              <div className="dx-status-row">
-                <span className="dx-status-row__label">Comunicación IPC (Rust ↔ React)</span>
-                <Badge
-                  variant={backendMode === "tauri" ? "success" : "warning"}
-                  dot
-                >
-                  {backendMode === "tauri" ? "Conectado (Tauri 2)" : "Modo vista previa web"}
-                </Badge>
-              </div>
+            <div className="dx-inline-actions" style={{ marginBottom: 14 }}>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={scanning}
+                leftIcon={<RefreshCw size={14} />}
+                onClick={() => void scanProcesses(false)}
+              >
+                Escanear ahora
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<Play size={14} />}
+                onClick={() => setActiveSection("open-roblox")}
+              >
+                Abrir Roblox
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<LayoutGrid size={14} />}
+                onClick={() => setActiveSection("workspace")}
+              >
+                Workspace Win32
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                leftIcon={<Gauge size={14} />}
+                onClick={() => setActiveSection("performance")}
+              >
+                Rendimiento
+              </Button>
+            </div>
 
-              <div className="dx-status-row">
-                <span className="dx-status-row__label">Base de datos SQLite local</span>
-                <Badge
-                  variant={dashboardSummary?.databaseReady ? "success" : "neutral"}
-                  dot
-                >
-                  {dashboardSummary?.databaseReady
-                    ? `Activa (Esquema v${systemInfo?.databaseSchemaVersion ?? 2})`
-                    : "Inactiva fuera de escritorio"}
-                </Badge>
+            <div className="dx-meta-list">
+              <div className="dx-meta-row">
+                <span>Intervalo adaptativo activo</span>
+                <strong>
+                  {telemetry?.activeIntervalMs ? `${(telemetry.activeIntervalMs / 1000).toFixed(1)} s` : "Pausado"}
+                </strong>
               </div>
-
-              <div className="dx-status-row">
-                <span className="dx-status-row__label">Monitor de procesos Roblox</span>
-                <span className="dx-status-row__value">
-                  {activeInstances} detectado(s)
-                  {snapshot?.scannedAt ? ` · ${formatTimestamp(snapshot.scannedAt)}` : ""}
+              <div className="dx-meta-row">
+                <span>Duración promedio de escaneo</span>
+                <strong>{(telemetry?.avgScanDurationMs ?? 0).toFixed(1)} ms</strong>
+              </div>
+              <div className="dx-meta-row">
+                <span>Seguridad de credenciales</span>
+                <span className="dx-inline-badge">
+                  <ShieldCheck size={14} color="#22C55E" />
+                  Sin cookies .ROBLOSECURITY · DPAPI estricto
                 </span>
               </div>
-
-              <div className="dx-status-row">
-                <span className="dx-status-row__label">Entorno de ejecución</span>
-                <span className="dx-status-row__value">
-                  {systemInfo ? `${systemInfo.os} (${systemInfo.arch})` : "No disponible"}
-                </span>
+              <div className="dx-meta-row">
+                <span>Accesos de gestión</span>
+                <div className="dx-inline-actions">
+                  <Button variant="ghost" size="sm" leftIcon={<Users size={13} />} onClick={() => setActiveSection("accounts")}>
+                    Cuentas
+                  </Button>
+                  <Button variant="ghost" size="sm" leftIcon={<Gamepad2 size={13} />} onClick={() => setActiveSection("games")}>
+                    Juegos
+                  </Button>
+                </div>
               </div>
             </div>
           </CardBody>
@@ -254,153 +260,47 @@ export const DashboardPage: React.FC = () => {
 
         <Card>
           <CardHeader
-            title="Actividad reciente"
-            subtitle="Últimos eventos registrados en la base de datos local"
+            title="Actividad Reciente"
+            subtitle="Últimos eventos persistidos en SQLite"
             action={
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setActiveSection("logs")}
-              >
+              <Button variant="ghost" size="sm" onClick={() => setActiveSection("logs")}>
                 Ver todo
               </Button>
             }
           />
           <CardBody>
-            {recentActivity.length === 0 ? (
+            {recentLogs.length === 0 ? (
               <EmptyState
-                icon={<ScrollText size={20} />}
-                title="Sin actividad registrada"
-                description="Los eventos de inicio, escaneo de procesos y cambios de configuración aparecerán aquí automáticamente."
+                icon={<Activity size={24} />}
+                title="Sin actividad reciente"
+                description="Los eventos del sistema y escaneos aparecerán aquí."
               />
             ) : (
-              <div className="dx-activity-list">
-                {recentActivity.map((item) => (
-                  <div key={item.id} className="dx-activity-item">
-                    <div className="dx-activity-item__main">
-                      <span className="dx-activity-item__msg">{item.message}</span>
-                      <span className="dx-activity-item__meta">
-                        {item.category} · {formatTimestamp(item.createdAt)}
-                      </span>
-                    </div>
+              <ul className="dx-activity-list">
+                {recentLogs.map((entry) => (
+                  <li key={entry.id} className="dx-activity-item">
                     <Badge
                       variant={
-                        item.level === "error"
+                        entry.level === "error"
                           ? "danger"
-                          : item.level === "warn"
-                          ? "warning"
-                          : "neutral"
+                          : entry.level === "warn"
+                            ? "warning"
+                            : "info"
                       }
                     >
-                      {item.level}
+                      {entry.category}
                     </Badge>
-                  </div>
+                    <span className="dx-activity-item__msg">{entry.message}</span>
+                    <span className="dx-activity-item__time">
+                      {new Date(entry.createdAt).toLocaleTimeString()}
+                    </span>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </CardBody>
         </Card>
       </div>
-
-      <Card>
-        <CardHeader
-          title="Espacio de previsualización de instancias"
-          subtitle="Resumen en vivo de sesiones activas de Roblox supervisadas por Doble X Manager"
-          action={
-            <Button variant="ghost" size="sm" onClick={() => setActiveSection("overview")}>
-              Abrir Overview
-            </Button>
-          }
-        />
-        <CardBody>
-          {supervisedInstances.length === 0 ? (
-            <EmptyState
-              icon={<Monitor size={22} />}
-              title="Sin instancias activas en ejecución"
-              description="Cuando lances sesiones desde Open Roblox, aparecerán aquí con su cuenta, experiencia, consumo de RAM/CPU y acceso directo a la ventana."
-              actions={
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setActiveSection("open-roblox")}
-                >
-                  Lanzar en Open Roblox
-                </Button>
-              }
-            />
-          ) : (
-            <div className="dx-instance-grid">
-              {supervisedInstances.slice(0, 6).map((inst) => (
-                <div key={inst.pid} className="dx-instance-card">
-                  <div className="dx-instance-card__head">
-                    <div>
-                      <div style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-                        {inst.accountUsername ?? `Roblox PID ${inst.pid}`}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {inst.gameName ?? (inst.placeId ? `Place ${inst.placeId}` : "Proceso detectado")}
-                      </div>
-                    </div>
-                    <Badge variant={inst.hasWindow ? "success" : "warning"} dot>
-                      PID {inst.pid}
-                    </Badge>
-                  </div>
-                  <div className="dx-instance-card__metrics">
-                    <span>RAM {inst.memoryMb.toFixed(1)} MB</span>
-                    <span>CPU {inst.cpuPercent.toFixed(1)}%</span>
-                  </div>
-                  <div className="dx-actions-row">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={!inst.hasWindow}
-                      leftIcon={<AppWindow size={13} />}
-                      onClick={() => void handleFocusInstance(inst.pid)}
-                    >
-                      Enfocar
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardBody>
-      </Card>
-
-      <Card>
-        <CardHeader
-          title="Navegación rápida de módulos"
-          subtitle="Acceso directo a las secciones operativas de Doble X Manager"
-          action={
-            <Badge variant="neutral">
-              <Cpu size={12} aria-hidden="true" /> 10 módulos registrados
-            </Badge>
-          }
-        />
-        <CardBody>
-          <div className="dx-module-links">
-            {MODULE_SHORTCUTS.map((mod) => (
-              <button
-                key={mod.id}
-                type="button"
-                className="dx-module-link"
-                onClick={() => setActiveSection(mod.id)}
-              >
-                <div className="dx-module-link__info">
-                  <span className="dx-module-link__title">{mod.title}</span>
-                  <span className="dx-module-link__desc">{mod.description}</span>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Badge variant={mod.badge === "Activo" ? "accent" : "neutral"}>
-                    {mod.badge}
-                  </Badge>
-                  <ArrowUpRight size={15} color="var(--text-muted)" aria-hidden="true" />
-                </div>
-              </button>
-            ))}
-          </div>
-        </CardBody>
-      </Card>
-    </>
+    </div>
   );
 };

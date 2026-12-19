@@ -1,37 +1,43 @@
 export type BackendMode = "tauri" | "standalone";
 
-export type ActivityLevel = "info" | "warn" | "error";
+export interface ScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
 
-export interface BackendError {
-  code: string;
-  message: string;
+export interface MonitorInfo {
+  index: number;
+  device: string;
+  workArea: ScreenRect;
+  isPrimary: boolean;
+}
+
+export interface VaultSecurityStatus {
+  dpapiAvailable: boolean;
+  platform: string;
+  storedEntries: number;
+  policySummary: string;
+}
+
+export interface ApiCacheStats {
+  entries: number;
+  hits: number;
+  misses: number;
 }
 
 export interface SystemInfo {
   appName: string;
-  appVersion: string;
-  phase: string;
+  version: string;
   os: string;
   arch: string;
-  startedAt: string;
-  databaseReady: boolean;
-  databaseSchemaVersion: number;
   databasePath: string;
-}
-
-export interface RobloxProcessInfo {
-  pid: number;
-  name: string;
-  memoryMb: number;
-  cpuPercent: number;
-  runTimeSecs: number;
-}
-
-export interface ProcessSnapshot {
-  scannedAt: string;
-  totalInstances: number;
-  totalMemoryMb: number;
-  processes: RobloxProcessInfo[];
+  databaseReady: boolean;
+  schemaVersion: number;
+  startedAt: string;
+  vaultStatus: VaultSecurityStatus;
+  apiCache: ApiCacheStats;
 }
 
 export interface EntityCounts {
@@ -39,12 +45,72 @@ export interface EntityCounts {
   groups: number;
   games: number;
   privateServers: number;
+  workspaceProfiles: number;
   activityLogs: number;
+}
+
+export interface RobloxProcessInfo {
+  pid: number;
+  startTimeSecs: number;
+  startedAt: string | null;
+  instanceId: string;
+  name: string;
+  exePath: string | null;
+  status: string;
+  memoryMb: number;
+  cpuPercent: number;
+  runTimeSecs: number;
+  hasWindow: boolean;
+  windowTitle: string | null;
+  windowRect: ScreenRect | null;
+  monitorIndex: number | null;
+  isMinimized: boolean;
+}
+
+export interface ProcessSnapshot {
+  scannedAt: string;
+  totalInstances: number;
+  totalMemoryMb: number;
+  totalCpuPercent: number;
+  scanDurationMs: number;
+  cpuNormalizationCores: number;
+  processes: RobloxProcessInfo[];
+}
+
+export interface MetricsHistoryPoint {
+  timestamp: string;
+  totalCpuPercent: number;
+  totalMemoryMb: number;
+  processCount: number;
+  appCpuPercent: number;
+  appMemoryMb: number;
+}
+
+export interface AppSelfTelemetry {
+  appPid: number;
+  appCpuPercent: number;
+  appMemoryMb: number;
+  monitorState: "active" | "idle" | "paused_minimized" | "error_backoff" | "stopped" | string;
+  activeIntervalMs: number | null;
+  totalScans: number;
+  lastScanDurationMs: number;
+  avgScanDurationMs: number;
+  consecutiveErrors: number;
+  totalErrors: number;
+  historySize: number;
+  cpuNormalizationCores: number;
+  cpuMeasurementMethod: string;
+  lastScannedAt: string | null;
+}
+
+export interface TelemetryPayload {
+  telemetry: AppSelfTelemetry;
+  history: MetricsHistoryPoint[];
 }
 
 export interface ActivityLogEntry {
   id: string;
-  level: ActivityLevel;
+  level: "info" | "warn" | "error" | string;
   category: string;
   message: string;
   createdAt: string;
@@ -60,15 +126,10 @@ export interface DashboardSummary {
   counts: EntityCounts;
   processSnapshot: ProcessSnapshot;
   recentActivity: ActivityLogEntry[];
-  backendStatus: "operational" | "standalone" | "degraded";
+  selfTelemetry: AppSelfTelemetry;
+  metricsHistory: MetricsHistoryPoint[];
+  backendStatus: string;
   databaseReady: boolean;
-}
-
-export interface NotificationItem {
-  id: string;
-  type: "info" | "success" | "warning" | "error";
-  title: string;
-  message?: string;
 }
 
 export interface AccountGroup {
@@ -79,15 +140,13 @@ export interface AccountGroup {
   createdAt: string;
 }
 
-export type AccountStatus = "verified" | "expired" | "locked" | "idle";
-
 export interface AccountRecord {
   id: string;
   username: string;
   displayName: string | null;
   robloxUserId: number | null;
   groupId: string | null;
-  status: AccountStatus;
+  status: string;
   hasCredential: boolean;
   notes: string | null;
   avatarUrl: string | null;
@@ -97,12 +156,11 @@ export interface AccountRecord {
   updatedAt: string;
 }
 
-export interface RobloxPresence {
+export interface PublicRobloxUser {
   userId: number;
-  presenceType: number;
-  lastLocation: string;
-  placeId: number | null;
-  gameId: string | null;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
 }
 
 export interface GameRecord {
@@ -116,34 +174,23 @@ export interface GameRecord {
   createdAt: string;
 }
 
-export interface RobloxGameDetails {
-  placeId: number;
-  universeId: number;
-  name: string;
-  playing: number;
-  maxPlayers: number;
-  creatorName: string | null;
-  thumbnailUrl: string | null;
-}
-
-export interface RobloxGameSearchItem {
+export interface RobloxGameInfo {
   placeId: number;
   universeId: number | null;
   name: string;
-  playerCount: number;
+  creatorName: string | null;
+  playing: number | null;
+  visits: number | null;
+  maxPlayers: number | null;
+  thumbnailUrl: string | null;
 }
 
-export interface RobloxPublicServer {
-  id: string;
+export interface PublicServerInfo {
+  jobId: string;
   playing: number;
   maxPlayers: number;
   ping: number | null;
   fps: number | null;
-}
-
-export interface RobloxServerPage {
-  nextPageCursor: string | null;
-  servers: RobloxPublicServer[];
 }
 
 export interface PrivateServerRecord {
@@ -159,11 +206,21 @@ export interface PrivateServerRecord {
 
 export interface SupervisedInstance {
   pid: number;
+  startTimeSecs: number;
+  startedAt: string | null;
+  instanceId: string;
   name: string;
+  exePath: string | null;
+  status: string;
   memoryMb: number;
   cpuPercent: number;
   runTimeSecs: number;
   hasWindow: boolean;
+  windowTitle: string | null;
+  windowRect: ScreenRect | null;
+  monitorIndex: number | null;
+  isMinimized: boolean;
+  origin: "detected" | "supervised" | "launched" | string;
   managed: boolean;
   accountId: string | null;
   accountUsername: string | null;
@@ -175,57 +232,61 @@ export interface SupervisedInstance {
   launchedAt: string | null;
 }
 
-export interface MultiInstanceStatus {
-  guardState: string;
+export interface LauncherEnvironmentStatus {
+  launchMode: string;
   robloxExePath: string | null;
+  activeDetectedCount: number;
   activeSupervisedCount: number;
+  hasSavedWindowLayout: boolean;
 }
 
-export interface LaunchAccountResult {
-  accountId: string;
-  username: string;
+export interface OfficialLaunchResult {
   success: boolean;
-  pid: number | null;
+  placeId: number;
+  uri: string;
   message: string;
 }
 
-export interface ScreenRect {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
-
-export interface MonitorInfo {
-  index: number;
-  device: string;
-  workArea: ScreenRect;
-  isPrimary: boolean;
+export interface CloseProcessResult {
+  pid: number;
+  closed: boolean;
+  method: string;
+  message: string;
 }
 
 export interface GridLayoutOptions {
-  cols?: number | null;
-  rows?: number | null;
-  gap?: number | null;
-  margin?: number | null;
-  monitorIndex?: number | null;
-  spanAllMonitors?: boolean | null;
+  cols?: number;
+  rows?: number;
+  gap?: number;
+  margin?: number;
+  monitorIndex?: number;
+  spanAllMonitors?: boolean;
 }
 
-export interface AccountLoginResultEvent {
-  success: boolean;
-  accountId: string | null;
-  username: string | null;
-  message: string;
+export interface WorkspaceProfile {
+  id: string;
+  name: string;
+  description: string | null;
+  expectedWindows: number;
+  layoutMode: string;
+  cols: number | null;
+  rows: number | null;
+  monitorIndex: number | null;
+  spanAllMonitors: boolean;
+  gap: number;
+  margin: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
-export interface CloseConfirmationEvent {
+export interface CloseConfirmationPayload {
   activeInstances: number;
 }
 
-export interface LaunchPreset {
-  placeId?: number;
-  gameId?: string;
-  gameName?: string;
-  privateServerId?: string;
+export interface NotificationItem {
+  id: string;
+  type: "info" | "success" | "warning" | "error";
+  title: string;
+  message?: string;
+  createdAt: number;
 }

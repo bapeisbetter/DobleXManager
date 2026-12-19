@@ -83,7 +83,7 @@ describe("Componentes reutilizables de Doble X Manager", () => {
           </CardBody>
         </Card>
         <Notifications
-          items={[{ id: "1", type: "info", title: "Aviso", message: "Detalle" }]}
+          items={[{ id: "1", type: "info", title: "Aviso", createdAt: Date.now(), message: "Detalle" }]}
           onDismiss={onDismiss}
         />
       </div>

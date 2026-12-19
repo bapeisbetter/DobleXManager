@@ -13,7 +13,26 @@ pub struct EntityCounts {
     pub groups: u64,
     pub games: u64,
     pub private_servers: u64,
+    pub workspace_profiles: u64,
     pub activity_logs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceProfile {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub expected_windows: i64,
+    pub layout_mode: String,
+    pub cols: Option<i64>,
+    pub rows: Option<i64>,
+    pub monitor_index: Option<i64>,
+    pub span_all_monitors: bool,
+    pub gap: i64,
+    pub margin: i64,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +152,7 @@ pub fn query_entity_counts(conn: &Connection) -> Result<EntityCounts, AppError> 
             (SELECT COUNT(*) FROM account_groups),
             (SELECT COUNT(*) FROM games),
             (SELECT COUNT(*) FROM private_servers),
+            (SELECT COUNT(*) FROM workspace_profiles),
             (SELECT COUNT(*) FROM activity_logs)",
         [],
         |row| {
@@ -140,13 +160,15 @@ pub fn query_entity_counts(conn: &Connection) -> Result<EntityCounts, AppError> 
             let groups: i64 = row.get(1)?;
             let games: i64 = row.get(2)?;
             let private_servers: i64 = row.get(3)?;
-            let activity_logs: i64 = row.get(4)?;
+            let workspace_profiles: i64 = row.get(4)?;
+            let activity_logs: i64 = row.get(5)?;
 
             Ok(EntityCounts {
                 accounts: accounts.max(0) as u64,
                 groups: groups.max(0) as u64,
                 games: games.max(0) as u64,
                 private_servers: private_servers.max(0) as u64,
+                workspace_profiles: workspace_profiles.max(0) as u64,
                 activity_logs: activity_logs.max(0) as u64,
             })
         },
@@ -358,9 +380,31 @@ fn validate_preference(key: &str, value: &str) -> Result<(), AppError> {
             let parsed = value.parse::<u64>().map_err(|_| {
                 AppError::Validation("process_poll_interval_ms debe ser un entero positivo".into())
             })?;
-            if !(2000..=60000).contains(&parsed) {
+            if !(2_000..=60_000).contains(&parsed) {
                 return Err(AppError::Validation(
                     "process_poll_interval_ms debe estar entre 2000 y 60000 ms".into(),
+                ));
+            }
+            Ok(())
+        }
+        "idle_poll_interval_ms" => {
+            let parsed = value.parse::<u64>().map_err(|_| {
+                AppError::Validation("idle_poll_interval_ms debe ser un entero positivo".into())
+            })?;
+            if !(5_000..=120_000).contains(&parsed) {
+                return Err(AppError::Validation(
+                    "idle_poll_interval_ms debe estar entre 5000 y 120000 ms".into(),
+                ));
+            }
+            Ok(())
+        }
+        "metrics_history_limit" => {
+            let parsed = value.parse::<u64>().map_err(|_| {
+                AppError::Validation("metrics_history_limit debe ser un entero positivo".into())
+            })?;
+            if !(20..=300).contains(&parsed) {
+                return Err(AppError::Validation(
+                    "metrics_history_limit debe estar entre 20 y 300 muestras".into(),
                 ));
             }
             Ok(())
@@ -369,27 +413,215 @@ fn validate_preference(key: &str, value: &str) -> Result<(), AppError> {
             let parsed = value.parse::<u64>().map_err(|_| {
                 AppError::Validation("log_retention_limit debe ser un entero positivo".into())
             })?;
-            if !(50..=2000).contains(&parsed) {
+            if !(50..=2_000).contains(&parsed) {
                 return Err(AppError::Validation(
                     "log_retention_limit debe estar entre 50 y 2000 registros".into(),
                 ));
             }
             Ok(())
         }
-        "confirm_on_close" | "auto_scan_processes" => {
-            if value != "true" && value != "false" {
-                return Err(AppError::Validation(format!(
+        "confirm_on_close"
+        | "auto_scan_processes"
+        | "pause_monitor_when_minimized"
+        | "notifications_enabled"
+        | "notify_process_events"
+        | "notify_errors"
+        | "compact_mode"
+        | "reduced_motion"
+        | "check_updates_reminder" => {
+            if value == "true" || value == "false" {
+                Ok(())
+            } else {
+                Err(AppError::Validation(format!(
                     "{} debe ser 'true' o 'false'",
                     key
-                )));
+                )))
             }
-            Ok(())
         }
         _ => Err(AppError::Validation(format!(
-            "Clave de preferencia no permitida: {}",
+            "Preferencia desconocida o no editable: {}",
             key
         ))),
     }
+}
+
+pub fn reset_default_preferences(conn: &mut Connection) -> Result<Vec<AppPreference>, AppError> {
+    let tx = conn.transaction()?;
+    let now = Utc::now().to_rfc3339();
+    for (key, value) in crate::database::migrations::DEFAULT_PREFERENCES {
+        tx.execute(
+            "INSERT INTO app_preferences (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, &now],
+        )?;
+    }
+    tx.commit()?;
+    query_preferences(conn)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn insert_account_profile(
+    conn: &Connection,
+    username: &str,
+    display_name: Option<&str>,
+    roblox_user_id: Option<i64>,
+    avatar_url: Option<&str>,
+    group_id: Option<&str>,
+    status: Option<&str>,
+    notes: Option<&str>,
+) -> Result<AccountRecord, AppError> {
+    let clean_username = validate_non_empty(username, "El nombre de usuario", 64)?;
+    let clean_display = clean_optional_text(display_name, 80);
+    let clean_avatar = clean_optional_text(avatar_url, 500);
+    let clean_notes = clean_optional_text(notes, 400);
+    let clean_group = clean_optional_text(group_id, 64);
+    let clean_status = status
+        .map(str::trim)
+        .filter(|s| matches!(*s, "idle" | "active" | "favorite" | "archived" | "oauth_connected"))
+        .unwrap_or("idle")
+        .to_string();
+    let now = Utc::now().to_rfc3339();
+    let id = Uuid::new_v4().to_string();
+
+    conn.execute(
+        "INSERT INTO accounts (
+            id, username, display_name, roblox_user_id, group_id, status,
+            credential_ref, notes, avatar_url, last_verified_at, last_used_at, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, NULL, NULL, ?9, ?9)",
+        params![
+            &id,
+            &clean_username,
+            &clean_display,
+            roblox_user_id,
+            &clean_group,
+            &clean_status,
+            &clean_notes,
+            &clean_avatar,
+            &now,
+        ],
+    )?;
+
+    query_account_by_id(conn, &id)?
+        .ok_or_else(|| AppError::Internal("No se pudo recuperar el perfil recién creado".into()))
+}
+
+pub fn query_workspace_profiles(conn: &Connection) -> Result<Vec<WorkspaceProfile>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, description, expected_windows, layout_mode, cols, rows,
+                monitor_index, span_all_monitors, gap, margin, created_at, updated_at
+         FROM workspace_profiles
+         ORDER BY name COLLATE NOCASE ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let span: i64 = row.get(8)?;
+        Ok(WorkspaceProfile {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            description: row.get(2)?,
+            expected_windows: row.get(3)?,
+            layout_mode: row.get(4)?,
+            cols: row.get(5)?,
+            rows: row.get(6)?,
+            monitor_index: row.get(7)?,
+            span_all_monitors: span != 0,
+            gap: row.get(9)?,
+            margin: row.get(10)?,
+            created_at: row.get(11)?,
+            updated_at: row.get(12)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn insert_workspace_profile(
+    conn: &Connection,
+    name: &str,
+    description: Option<&str>,
+    expected_windows: i64,
+    layout_mode: &str,
+    cols: Option<i64>,
+    rows: Option<i64>,
+    monitor_index: Option<i64>,
+    span_all_monitors: bool,
+    gap: i64,
+    margin: i64,
+) -> Result<WorkspaceProfile, AppError> {
+    let clean_name = validate_non_empty(name, "El nombre del perfil de workspace", 64)?;
+    let clean_desc = clean_optional_text(description, 240);
+    let safe_expected = expected_windows.clamp(1, 24);
+    let clean_mode = match layout_mode.trim() {
+        "grid" | "horizontal" | "vertical" | "custom" => layout_mode.trim().to_string(),
+        _ => "grid".to_string(),
+    };
+    let safe_cols = cols.map(|c| c.clamp(1, 8));
+    let safe_rows = rows.map(|r| r.clamp(1, 8));
+    let safe_mon = monitor_index.map(|m| m.clamp(0, 16));
+    let safe_gap = gap.clamp(0, 64);
+    let safe_margin = margin.clamp(0, 128);
+    let now = Utc::now().to_rfc3339();
+    let id = Uuid::new_v4().to_string();
+
+    conn.execute(
+        "INSERT INTO workspace_profiles (
+            id, name, description, expected_windows, layout_mode, cols, rows,
+            monitor_index, span_all_monitors, gap, margin, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+        params![
+            &id,
+            &clean_name,
+            &clean_desc,
+            safe_expected,
+            &clean_mode,
+            safe_cols,
+            safe_rows,
+            safe_mon,
+            if span_all_monitors { 1i64 } else { 0i64 },
+            safe_gap,
+            safe_margin,
+            &now,
+        ],
+    )?;
+
+    Ok(WorkspaceProfile {
+        id,
+        name: clean_name,
+        description: clean_desc,
+        expected_windows: safe_expected,
+        layout_mode: clean_mode,
+        cols: safe_cols,
+        rows: safe_rows,
+        monitor_index: safe_mon,
+        span_all_monitors,
+        gap: safe_gap,
+        margin: safe_margin,
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+pub fn delete_workspace_profile(conn: &Connection, id: &str) -> Result<bool, AppError> {
+    let deleted = conn.execute("DELETE FROM workspace_profiles WHERE id = ?1", params![id])?;
+    Ok(deleted > 0)
+}
+
+pub fn create_consistent_backup(
+    conn: &Connection,
+    backup_path: &std::path::Path,
+) -> Result<String, AppError> {
+    if let Some(parent) = backup_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if backup_path.exists() {
+        let _ = std::fs::remove_file(backup_path);
+    }
+    let path_str = backup_path.to_string_lossy().to_string();
+    conn.execute("VACUUM INTO ?1", params![&path_str])?;
+    Ok(path_str)
 }
 
 /* ============================================================================

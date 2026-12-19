@@ -2,447 +2,1006 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountGroup,
-  AccountLoginResultEvent,
   AccountRecord,
-  ActivityLevel,
   ActivityLogEntry,
   AppPreference,
+  AppSelfTelemetry,
   BackendMode,
-  CloseConfirmationEvent,
+  CloseConfirmationPayload,
+  CloseProcessResult,
   DashboardSummary,
   GameRecord,
   GridLayoutOptions,
-  LaunchAccountResult,
+  LauncherEnvironmentStatus,
+  MetricsHistoryPoint,
   MonitorInfo,
-  MultiInstanceStatus,
+  OfficialLaunchResult,
   PrivateServerRecord,
   ProcessSnapshot,
-  RobloxGameDetails,
-  RobloxGameSearchItem,
-  RobloxPresence,
-  RobloxServerPage,
+  PublicRobloxUser,
+  PublicServerInfo,
+  RobloxGameInfo,
   SupervisedInstance,
   SystemInfo,
+  TelemetryPayload,
+  WorkspaceProfile,
 } from "@/types/backend";
 
-export const TAURI_EVENTS = {
-  ACTIVITY_LOGGED: "activity://logged",
-  PROCESS_SNAPSHOT: "process://snapshot-updated",
-  INSTANCES_UPDATED: "instances://updated",
-  CLOSE_CONFIRMATION_REQUIRED: "app://close-confirmation-required",
-  ACCOUNT_LOGIN_RESULT: "account://login-result",
-} as const;
-
-const DESKTOP_REQUIRED_MSG =
-  "Esta operación requiere ejecutar Doble X Manager en modo escritorio (Tauri 2 / Windows).";
-
 export function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  if (typeof window === "undefined") {
+    return false;
+  }
+  const win = window as unknown as Record<string, unknown>;
+  return "__TAURI_INTERNALS__" in win || "__TAURI__" in win;
 }
 
-export function getBackendMode(): BackendMode {
+export function detectBackendMode(): BackendMode {
   return isTauriRuntime() ? "tauri" : "standalone";
 }
 
-function buildStandaloneSummary(): DashboardSummary {
-  const now = new Date().toISOString();
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+const DEFAULT_PREFERENCES_LIST: Array<[string, string]> = [
+  ["theme", "dark"],
+  ["density", "comfortable"],
+  ["language", "es"],
+  ["auto_scan_processes", "true"],
+  ["process_poll_interval_ms", "3000"],
+  ["process_idle_interval_ms", "12000"],
+  ["pause_when_minimized", "true"],
+  ["metrics_history_limit", "120"],
+  ["confirm_on_close", "true"],
+  ["notifications_enabled", "true"],
+  ["notify_process_changes", "true"],
+  ["log_retention_days", "30"],
+  ["update_channel", "stable"],
+];
+
+interface StandaloneState {
+  preferences: AppPreference[];
+  logs: ActivityLogEntry[];
+  groups: AccountGroup[];
+  accounts: AccountRecord[];
+  games: GameRecord[];
+  privateServers: PrivateServerRecord[];
+  workspaceProfiles: WorkspaceProfile[];
+  history: MetricsHistoryPoint[];
+  totalScans: number;
+  monitorVisible: boolean;
+  appMinimized: boolean;
+}
+
+function createInitialStandaloneState(): StandaloneState {
+  const ts = nowIso();
   return {
-    counts: {
-      accounts: 0,
-      groups: 0,
-      games: 0,
-      privateServers: 0,
-      activityLogs: 0,
-    },
-    processSnapshot: {
-      scannedAt: now,
-      totalInstances: 0,
-      totalMemoryMb: 0,
-      processes: [],
-    },
-    recentActivity: [],
-    backendStatus: "standalone",
-    databaseReady: false,
-  };
-}
-
-function buildStandaloneSystemInfo(): SystemInfo {
-  return {
-    appName: "Doble X Manager",
-    appVersion: "0.2.0",
-    phase: "Fase 2/3 — Motor Multi-Instancia",
-    os: "web-preview",
-    arch: "unknown",
-    startedAt: new Date().toISOString(),
-    databaseReady: false,
-    databaseSchemaVersion: 2,
-    databasePath: "No disponible fuera del entorno Tauri",
-  };
-}
-
-function buildStandaloneDefaultPrefs(): AppPreference[] {
-  const now = new Date().toISOString();
-  return [
-    { key: "auto_scan_processes", value: "true", updatedAt: now },
-    { key: "confirm_on_close", value: "true", updatedAt: now },
-    { key: "log_retention_limit", value: "250", updatedAt: now },
-    { key: "process_poll_interval_ms", value: "5000", updatedAt: now },
-  ];
-}
-
-export function extractErrorMessage(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err && typeof err === "object") {
-    const record = err as Record<string, unknown>;
-    if (typeof record.message === "string") return record.message;
-  }
-  return "Ocurrió un error inesperado al comunicarse con el backend.";
-}
-
-export const backendService = {
-  async getSystemInfo(): Promise<SystemInfo> {
-    if (!isTauriRuntime()) return buildStandaloneSystemInfo();
-    return invoke<SystemInfo>("get_system_info");
-  },
-
-  async getDashboardSummary(): Promise<DashboardSummary> {
-    if (!isTauriRuntime()) return buildStandaloneSummary();
-    return invoke<DashboardSummary>("get_dashboard_summary");
-  },
-
-  async scanRobloxProcesses(silent = false): Promise<ProcessSnapshot> {
-    if (!isTauriRuntime()) {
-      return {
-        scannedAt: new Date().toISOString(),
-        totalInstances: 0,
+    preferences: DEFAULT_PREFERENCES_LIST.map(([key, value]) => ({
+      key,
+      value,
+      updatedAt: ts,
+    })),
+    logs: [
+      {
+        id: "standalone-init-1",
+        level: "info",
+        category: "system",
+        message: "Modo vista previa web activo (sin runtime Tauri nativo).",
+        createdAt: ts,
+      },
+    ],
+    groups: [],
+    accounts: [],
+    games: [],
+    privateServers: [],
+    workspaceProfiles: [],
+    history: [
+      {
+        timestamp: ts,
+        totalCpuPercent: 0,
         totalMemoryMb: 0,
-        processes: [],
-      };
+        processCount: 0,
+        appCpuPercent: 0.4,
+        appMemoryMb: 42.5,
+      },
+    ],
+    totalScans: 1,
+    monitorVisible: true,
+    appMinimized: false,
+  };
+}
+
+let standalone = createInitialStandaloneState();
+
+export function resetStandaloneStateForTests(): void {
+  standalone = createInitialStandaloneState();
+}
+
+function buildStandaloneSnapshot(): ProcessSnapshot {
+  return {
+    scannedAt: nowIso(),
+    totalInstances: 0,
+    totalMemoryMb: 0,
+    totalCpuPercent: 0,
+    scanDurationMs: 2,
+    cpuNormalizationCores: 8,
+    processes: [],
+  };
+}
+
+function buildStandaloneTelemetry(): AppSelfTelemetry {
+  const autoScan =
+    standalone.preferences.find((p) => p.key === "auto_scan_processes")?.value !== "false";
+  const baseMs = Number(
+    standalone.preferences.find((p) => p.key === "process_poll_interval_ms")?.value ?? "3000",
+  );
+  const idleMs = Number(
+    standalone.preferences.find((p) => p.key === "process_idle_interval_ms")?.value ?? "12000",
+  );
+  const pauseMin =
+    standalone.preferences.find((p) => p.key === "pause_when_minimized")?.value !== "false";
+
+  let monitorState = "active";
+  let activeIntervalMs: number | null = baseMs;
+  if (!autoScan) {
+    monitorState = "stopped";
+    activeIntervalMs = null;
+  } else if (standalone.appMinimized && pauseMin) {
+    monitorState = "paused_minimized";
+    activeIntervalMs = null;
+  } else if (!standalone.monitorVisible) {
+    monitorState = "idle";
+    activeIntervalMs = Math.max(baseMs, idleMs);
+  }
+
+  return {
+    appPid: 0,
+    appCpuPercent: 0.4,
+    appMemoryMb: 42.5,
+    monitorState,
+    activeIntervalMs,
+    totalScans: standalone.totalScans,
+    lastScanDurationMs: 2,
+    avgScanDurationMs: 2.0,
+    consecutiveErrors: 0,
+    totalErrors: 0,
+    historySize: standalone.history.length,
+    cpuNormalizationCores: 8,
+    cpuMeasurementMethod: "sysinfo normalizado por núcleos lógicos (0–100%)",
+    lastScannedAt: nowIso(),
+  };
+}
+
+function pushStandaloneLog(level: string, category: string, message: string): void {
+  standalone.logs.unshift({
+    id: makeId("log"),
+    level,
+    category,
+    message,
+    createdAt: nowIso(),
+  });
+}
+
+// ============================================================
+// Sistema, Telemetría y Dashboard
+// ============================================================
+
+export async function getSystemInfo(): Promise<SystemInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      appName: "Doble X Manager",
+      version: "0.3.0-beta.1",
+      os: "web-preview",
+      arch: "browser",
+      databasePath: "En memoria (modo vista previa)",
+      databaseReady: true,
+      schemaVersion: 3,
+      startedAt: nowIso(),
+      vaultStatus: {
+        dpapiAvailable: false,
+        platform: "browser",
+        storedEntries: 0,
+        policySummary:
+          "DPAPI solo está disponible en Windows nativo. No se almacenan cookies ni contraseñas.",
+      },
+      apiCache: { entries: 0, hits: 0, misses: 0 },
+    };
+  }
+  return invoke<SystemInfo>("get_system_info");
+}
+
+export async function getDashboardSummary(): Promise<DashboardSummary> {
+  if (!isTauriRuntime()) {
+    return {
+      counts: {
+        accounts: standalone.accounts.length,
+        groups: standalone.groups.length,
+        games: standalone.games.length,
+        privateServers: standalone.privateServers.length,
+        workspaceProfiles: standalone.workspaceProfiles.length,
+        activityLogs: standalone.logs.length,
+      },
+      processSnapshot: buildStandaloneSnapshot(),
+      recentActivity: standalone.logs.slice(0, 8),
+      selfTelemetry: buildStandaloneTelemetry(),
+      metricsHistory: [...standalone.history],
+      backendStatus: "standalone",
+      databaseReady: true,
+    };
+  }
+  return invoke<DashboardSummary>("get_dashboard_summary");
+}
+
+export async function scanRobloxProcesses(silent = false): Promise<ProcessSnapshot> {
+  if (!isTauriRuntime()) {
+    standalone.totalScans += 1;
+    const snap = buildStandaloneSnapshot();
+    standalone.history.push({
+      timestamp: snap.scannedAt,
+      totalCpuPercent: snap.totalCpuPercent,
+      totalMemoryMb: snap.totalMemoryMb,
+      processCount: snap.totalInstances,
+      appCpuPercent: 0.4,
+      appMemoryMb: 42.5,
+    });
+    const limit = Number(
+      standalone.preferences.find((p) => p.key === "metrics_history_limit")?.value ?? "120",
+    );
+    if (standalone.history.length > limit) {
+      standalone.history = standalone.history.slice(-limit);
     }
-    return invoke<ProcessSnapshot>("scan_roblox_processes", { silent });
-  },
-
-  async getActivityLogs(level?: ActivityLevel, limit = 100): Promise<ActivityLogEntry[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<ActivityLogEntry[]>("get_activity_logs", {
-      level: level ?? null,
-      limit,
-    });
-  },
-
-  async clearActivityLogs(): Promise<number> {
-    if (!isTauriRuntime()) return 0;
-    return invoke<number>("clear_activity_logs");
-  },
-
-  async getAppPreferences(): Promise<AppPreference[]> {
-    if (!isTauriRuntime()) return buildStandaloneDefaultPrefs();
-    return invoke<AppPreference[]>("get_app_preferences");
-  },
-
-  async updateAppPreference(key: string, value: string): Promise<AppPreference> {
-    if (!isTauriRuntime()) {
-      return { key, value, updatedAt: new Date().toISOString() };
+    if (!silent) {
+      pushStandaloneLog("info", "monitor", "Escaneo manual completado (0 procesos en vista previa).");
     }
-    return invoke<AppPreference>("update_app_preference", { key, value });
-  },
+    return snap;
+  }
+  return invoke<ProcessSnapshot>("scan_roblox_processes", { silent });
+}
 
-  // Account Groups
-  async listAccountGroups(): Promise<AccountGroup[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<AccountGroup[]>("list_account_groups");
-  },
+export async function getAppTelemetry(): Promise<TelemetryPayload> {
+  if (!isTauriRuntime()) {
+    return {
+      telemetry: buildStandaloneTelemetry(),
+      history: [...standalone.history],
+    };
+  }
+  return invoke<TelemetryPayload>("get_app_telemetry");
+}
 
-  async createAccountGroup(name: string, colorHex: string): Promise<AccountGroup> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<AccountGroup>("create_account_group", { name, colorHex });
-  },
+export async function updateMonitorContext(params: {
+  monitorVisible?: boolean;
+  appMinimized?: boolean;
+}): Promise<AppSelfTelemetry> {
+  if (!isTauriRuntime()) {
+    if (typeof params.monitorVisible === "boolean") {
+      standalone.monitorVisible = params.monitorVisible;
+    }
+    if (typeof params.appMinimized === "boolean") {
+      standalone.appMinimized = params.appMinimized;
+    }
+    return buildStandaloneTelemetry();
+  }
+  return invoke<AppSelfTelemetry>("update_monitor_context", {
+    monitorVisible: params.monitorVisible ?? null,
+    appMinimized: params.appMinimized ?? null,
+  });
+}
 
-  async updateAccountGroup(id: string, name: string, colorHex: string): Promise<AccountGroup> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<AccountGroup>("update_account_group", { id, name, colorHex });
-  },
+export async function clearMetricsHistory(): Promise<void> {
+  if (!isTauriRuntime()) {
+    standalone.history = [];
+    return;
+  }
+  return invoke<void>("clear_metrics_history");
+}
 
-  async deleteAccountGroup(id: string): Promise<boolean> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<boolean>("delete_account_group", { id });
-  },
+export async function clearApiCache(): Promise<number> {
+  if (!isTauriRuntime()) {
+    pushStandaloneLog("info", "system", "Caché de API pública limpiada (modo vista previa).");
+    return 0;
+  }
+  return invoke<number>("clear_api_cache");
+}
 
-  // Accounts
-  async listAccounts(): Promise<AccountRecord[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<AccountRecord[]>("list_accounts");
-  },
+export async function createDatabaseBackup(): Promise<string> {
+  if (!isTauriRuntime()) {
+    const fakePath = `doblexmanager-backup-${Date.now()}.db`;
+    pushStandaloneLog("info", "database", `Respaldo simulado en vista previa: ${fakePath}`);
+    return fakePath;
+  }
+  return invoke<string>("create_database_backup");
+}
 
-  async addAccountByCookie(
-    cookie: string,
-    groupId?: string | null,
-    notes?: string | null
-  ): Promise<AccountRecord> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<AccountRecord>("add_account_by_cookie", {
-      cookie,
-      groupId: groupId ?? null,
-      notes: notes ?? null,
+// ============================================================
+// Logs y Preferencias
+// ============================================================
+
+export async function getActivityLogs(
+  level?: string,
+  limit = 150,
+): Promise<ActivityLogEntry[]> {
+  if (!isTauriRuntime()) {
+    const filtered =
+      level && level !== "all"
+        ? standalone.logs.filter((l) => l.level === level)
+        : standalone.logs;
+    return filtered.slice(0, limit);
+  }
+  return invoke<ActivityLogEntry[]>("get_activity_logs", {
+    level: level && level !== "all" ? level : null,
+    limit,
+  });
+}
+
+export async function clearActivityLogs(): Promise<number> {
+  if (!isTauriRuntime()) {
+    const count = standalone.logs.length;
+    standalone.logs = [];
+    pushStandaloneLog("info", "logs", `Historial limpiado (${count} registro(s) eliminado(s)).`);
+    return count;
+  }
+  return invoke<number>("clear_activity_logs");
+}
+
+export async function getAppPreferences(): Promise<AppPreference[]> {
+  if (!isTauriRuntime()) {
+    return [...standalone.preferences];
+  }
+  return invoke<AppPreference[]>("get_app_preferences");
+}
+
+export async function updateAppPreference(key: string, value: string): Promise<AppPreference> {
+  if (!isTauriRuntime()) {
+    const updated: AppPreference = { key, value, updatedAt: nowIso() };
+    const idx = standalone.preferences.findIndex((p) => p.key === key);
+    if (idx >= 0) {
+      standalone.preferences[idx] = updated;
+    } else {
+      standalone.preferences.push(updated);
+    }
+    return updated;
+  }
+  return invoke<AppPreference>("update_app_preference", { key, value });
+}
+
+export async function resetAppPreferences(): Promise<AppPreference[]> {
+  if (!isTauriRuntime()) {
+    const ts = nowIso();
+    standalone.preferences = DEFAULT_PREFERENCES_LIST.map(([key, value]) => ({
+      key,
+      value,
+      updatedAt: ts,
+    }));
+    pushStandaloneLog("info", "settings", "Preferencias restauradas a valores por defecto.");
+    return [...standalone.preferences];
+  }
+  return invoke<AppPreference[]>("reset_app_preferences");
+}
+
+// ============================================================
+// Cuentas y Grupos (Seguro, sin cookies ni contraseñas)
+// ============================================================
+
+export async function listAccountGroups(): Promise<AccountGroup[]> {
+  if (!isTauriRuntime()) return [...standalone.groups];
+  return invoke<AccountGroup[]>("list_account_groups");
+}
+
+export async function createAccountGroup(name: string, colorHex: string): Promise<AccountGroup> {
+  if (!isTauriRuntime()) {
+    const grp: AccountGroup = {
+      id: makeId("grp"),
+      name: name.trim(),
+      colorHex,
+      sortOrder: standalone.groups.length,
+      createdAt: nowIso(),
+    };
+    standalone.groups.push(grp);
+    return grp;
+  }
+  return invoke<AccountGroup>("create_account_group", { name, colorHex });
+}
+
+export async function updateAccountGroup(
+  id: string,
+  name: string,
+  colorHex: string,
+): Promise<AccountGroup> {
+  if (!isTauriRuntime()) {
+    const grp = standalone.groups.find((g) => g.id === id);
+    if (!grp) throw new Error("Grupo no encontrado");
+    grp.name = name.trim();
+    grp.colorHex = colorHex;
+    return { ...grp };
+  }
+  return invoke<AccountGroup>("update_account_group", { id, name, colorHex });
+}
+
+export async function deleteAccountGroup(id: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const before = standalone.groups.length;
+    standalone.groups = standalone.groups.filter((g) => g.id !== id);
+    standalone.accounts = standalone.accounts.map((a) =>
+      a.groupId === id ? { ...a, groupId: null } : a,
+    );
+    return standalone.groups.length < before;
+  }
+  return invoke<boolean>("delete_account_group", { id });
+}
+
+export async function listAccounts(): Promise<AccountRecord[]> {
+  if (!isTauriRuntime()) return [...standalone.accounts];
+  return invoke<AccountRecord[]>("list_accounts");
+}
+
+export async function lookupPublicRobloxUser(username: string): Promise<PublicRobloxUser> {
+  if (!isTauriRuntime()) {
+    const clean = username.trim();
+    if (!clean) throw new Error("Ingresa un nombre de usuario");
+    return {
+      userId: 100000 + clean.length * 1337,
+      username: clean,
+      displayName: clean,
+      avatarUrl: null,
+    };
+  }
+  return invoke<PublicRobloxUser>("lookup_public_roblox_user", { username });
+}
+
+export async function createAccountProfile(params: {
+  username: string;
+  displayName?: string | null;
+  robloxUserId?: number | null;
+  avatarUrl?: string | null;
+  groupId?: string | null;
+  status?: string | null;
+  notes?: string | null;
+}): Promise<AccountRecord> {
+  if (!isTauriRuntime()) {
+    const ts = nowIso();
+    const rec: AccountRecord = {
+      id: makeId("acc"),
+      username: params.username.trim(),
+      displayName: params.displayName?.trim() || params.username.trim(),
+      robloxUserId: params.robloxUserId ?? null,
+      groupId: params.groupId ?? null,
+      status: params.status ?? "active",
+      hasCredential: false,
+      notes: params.notes?.trim() || null,
+      avatarUrl: params.avatarUrl ?? null,
+      lastVerifiedAt: null,
+      lastUsedAt: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    standalone.accounts.unshift(rec);
+    pushStandaloneLog("info", "accounts", `Perfil creado: ${rec.username}.`);
+    return rec;
+  }
+  return invoke<AccountRecord>("create_account_profile", {
+    username: params.username,
+    displayName: params.displayName ?? null,
+    robloxUserId: params.robloxUserId ?? null,
+    avatarUrl: params.avatarUrl ?? null,
+    groupId: params.groupId ?? null,
+    status: params.status ?? null,
+    notes: params.notes ?? null,
+  });
+}
+
+export async function updateAccount(params: {
+  id: string;
+  displayName?: string | null;
+  groupId?: string | null;
+  status?: string | null;
+  notes?: string | null;
+}): Promise<AccountRecord> {
+  if (!isTauriRuntime()) {
+    const acc = standalone.accounts.find((a) => a.id === params.id);
+    if (!acc) throw new Error("Cuenta no encontrada");
+    if (params.displayName !== undefined) acc.displayName = params.displayName;
+    if (params.groupId !== undefined) acc.groupId = params.groupId;
+    if (params.status) acc.status = params.status;
+    if (params.notes !== undefined) acc.notes = params.notes;
+    acc.updatedAt = nowIso();
+    return { ...acc };
+  }
+  return invoke<AccountRecord>("update_account", {
+    id: params.id,
+    displayName: params.displayName ?? null,
+    groupId: params.groupId ?? null,
+    status: params.status ?? null,
+    notes: params.notes ?? null,
+  });
+}
+
+export async function deleteAccount(id: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const before = standalone.accounts.length;
+    standalone.accounts = standalone.accounts.filter((a) => a.id !== id);
+    return standalone.accounts.length < before;
+  }
+  return invoke<boolean>("delete_account", { id });
+}
+
+export async function bulkAssignAccountGroup(
+  accountIds: string[],
+  groupId: string | null,
+): Promise<number> {
+  if (!isTauriRuntime()) {
+    let count = 0;
+    const idSet = new Set(accountIds);
+    standalone.accounts = standalone.accounts.map((a) => {
+      if (idSet.has(a.id)) {
+        count += 1;
+        return { ...a, groupId, updatedAt: nowIso() };
+      }
+      return a;
     });
-  },
+    return count;
+  }
+  return invoke<number>("bulk_assign_account_group", { accountIds, groupId });
+}
 
-  async openRobloxLoginWindow(groupId?: string | null): Promise<void> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<void>("open_roblox_login_window", { groupId: groupId ?? null });
-  },
+export async function bulkDeleteAccounts(accountIds: string[]): Promise<number> {
+  if (!isTauriRuntime()) {
+    const idSet = new Set(accountIds);
+    const before = standalone.accounts.length;
+    standalone.accounts = standalone.accounts.filter((a) => !idSet.has(a.id));
+    return before - standalone.accounts.length;
+  }
+  return invoke<number>("bulk_delete_accounts", { accountIds });
+}
 
-  async verifyAccountSession(accountId: string): Promise<AccountRecord> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<AccountRecord>("verify_account_session", { accountId });
-  },
+// ============================================================
+// Juegos y Servidores Privados
+// ============================================================
 
-  async updateAccount(
-    id: string,
-    groupId?: string | null,
-    notes?: string | null
-  ): Promise<AccountRecord> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<AccountRecord>("update_account", {
-      id,
-      groupId: groupId ?? null,
-      notes: notes ?? null,
-    });
-  },
+export async function listGames(): Promise<GameRecord[]> {
+  if (!isTauriRuntime()) return [...standalone.games];
+  return invoke<GameRecord[]>("list_games");
+}
 
-  async deleteAccount(id: string): Promise<boolean> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<boolean>("delete_account", { id });
-  },
-
-  async getAccountsPresence(): Promise<RobloxPresence[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<RobloxPresence[]>("get_accounts_presence");
-  },
-
-  // Games & Private Servers
-  async listGames(): Promise<GameRecord[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<GameRecord[]>("list_games");
-  },
-
-  async lookupRobloxGame(placeId: number): Promise<RobloxGameDetails> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<RobloxGameDetails>("lookup_roblox_game", { placeId });
-  },
-
-  async searchRobloxGames(query: string): Promise<RobloxGameSearchItem[]> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<RobloxGameSearchItem[]>("search_roblox_games", { query });
-  },
-
-  async listGamePublicServers(
-    placeId: number,
-    ascending = false,
-    cursor?: string | null
-  ): Promise<RobloxServerPage> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<RobloxServerPage>("list_game_public_servers", {
+export async function lookupRobloxGame(placeId: number): Promise<RobloxGameInfo> {
+  if (!isTauriRuntime()) {
+    return {
       placeId,
-      ascending,
-      cursor: cursor ?? null,
-    });
-  },
+      universeId: placeId * 10,
+      name: `Experiencia #${placeId}`,
+      creatorName: "Roblox",
+      playing: 1200,
+      visits: 5000000,
+      maxPlayers: 30,
+      thumbnailUrl: null,
+    };
+  }
+  return invoke<RobloxGameInfo>("lookup_roblox_game", { placeId });
+}
 
-  async createGame(params: {
-    placeId: number;
-    name?: string | null;
-    universeId?: number | null;
-    isFavorite?: boolean;
-    thumbnailUrl?: string | null;
-  }): Promise<GameRecord> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<GameRecord>("create_game", {
+export async function searchRobloxGames(query: string): Promise<RobloxGameInfo[]> {
+  if (!isTauriRuntime()) {
+    const q = query.trim();
+    if (!q) return [];
+    return [
+      {
+        placeId: 2753915549,
+        universeId: 994732206,
+        name: `${q} (Vista previa)`,
+        creatorName: "Roblox Studio",
+        playing: 4500,
+        visits: 12000000,
+        maxPlayers: 20,
+        thumbnailUrl: null,
+      },
+    ];
+  }
+  return invoke<RobloxGameInfo[]>("search_roblox_games", { query });
+}
+
+export async function listGamePublicServers(
+  placeId: number,
+  limit = 25,
+): Promise<PublicServerInfo[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        jobId: `preview-job-${placeId}-1`,
+        playing: 8,
+        maxPlayers: 20,
+        ping: 64,
+        fps: 59.8,
+      },
+    ];
+  }
+  return invoke<PublicServerInfo[]>("list_game_public_servers", { placeId, limit });
+}
+
+export async function createGame(params: {
+  placeId: number;
+  name?: string;
+  universeId?: number | null;
+  isFavorite?: boolean;
+  thumbnailUrl?: string | null;
+}): Promise<GameRecord> {
+  if (!isTauriRuntime()) {
+    const rec: GameRecord = {
+      id: makeId("game"),
       placeId: params.placeId,
-      name: params.name ?? null,
       universeId: params.universeId ?? null,
-      isFavorite: params.isFavorite ?? false,
+      name: params.name?.trim() || `Place ${params.placeId}`,
+      isFavorite: Boolean(params.isFavorite),
       thumbnailUrl: params.thumbnailUrl ?? null,
-    });
-  },
+      lastPlayedAt: null,
+      createdAt: nowIso(),
+    };
+    standalone.games.unshift(rec);
+    return rec;
+  }
+  return invoke<GameRecord>("create_game", {
+    placeId: params.placeId,
+    name: params.name ?? null,
+    universeId: params.universeId ?? null,
+    isFavorite: params.isFavorite ?? false,
+    thumbnailUrl: params.thumbnailUrl ?? null,
+  });
+}
 
-  async updateGame(id: string, name: string, isFavorite: boolean): Promise<GameRecord> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<GameRecord>("update_game", { id, name, isFavorite });
-  },
+export async function updateGame(
+  id: string,
+  name: string,
+  isFavorite: boolean,
+): Promise<GameRecord> {
+  if (!isTauriRuntime()) {
+    const g = standalone.games.find((item) => item.id === id);
+    if (!g) throw new Error("Juego no encontrado");
+    g.name = name.trim();
+    g.isFavorite = isFavorite;
+    return { ...g };
+  }
+  return invoke<GameRecord>("update_game", { id, name, isFavorite });
+}
 
-  async toggleGameFavorite(id: string): Promise<GameRecord> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<GameRecord>("toggle_game_favorite", { id });
-  },
+export async function toggleGameFavorite(id: string): Promise<GameRecord> {
+  if (!isTauriRuntime()) {
+    const g = standalone.games.find((item) => item.id === id);
+    if (!g) throw new Error("Juego no encontrado");
+    g.isFavorite = !g.isFavorite;
+    return { ...g };
+  }
+  return invoke<GameRecord>("toggle_game_favorite", { id });
+}
 
-  async deleteGame(id: string): Promise<boolean> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<boolean>("delete_game", { id });
-  },
+export async function deleteGame(id: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const before = standalone.games.length;
+    standalone.games = standalone.games.filter((g) => g.id !== id);
+    standalone.privateServers = standalone.privateServers.filter((ps) => ps.gameId !== id);
+    return standalone.games.length < before;
+  }
+  return invoke<boolean>("delete_game", { id });
+}
 
-  async listPrivateServers(gameId?: string | null): Promise<PrivateServerRecord[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<PrivateServerRecord[]>("list_private_servers", {
-      gameId: gameId ?? null,
-    });
-  },
+export async function listPrivateServers(gameId?: string): Promise<PrivateServerRecord[]> {
+  if (!isTauriRuntime()) {
+    return gameId
+      ? standalone.privateServers.filter((ps) => ps.gameId === gameId)
+      : [...standalone.privateServers];
+  }
+  return invoke<PrivateServerRecord[]>("list_private_servers", { gameId: gameId ?? null });
+}
 
-  async createPrivateServer(params: {
-    gameId: string;
-    name: string;
-    accessCodeRef: string;
-    notes?: string | null;
-  }): Promise<PrivateServerRecord> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<PrivateServerRecord>("create_private_server", {
+export async function createPrivateServer(params: {
+  gameId: string;
+  name: string;
+  accessCodeRef: string;
+  notes?: string | null;
+}): Promise<PrivateServerRecord> {
+  if (!isTauriRuntime()) {
+    const g = standalone.games.find((item) => item.id === params.gameId);
+    const rec: PrivateServerRecord = {
+      id: makeId("ps"),
       gameId: params.gameId,
-      name: params.name,
-      accessCodeRef: params.accessCodeRef,
-      notes: params.notes ?? null,
-    });
-  },
+      gameName: g?.name ?? null,
+      placeId: g?.placeId ?? null,
+      name: params.name.trim(),
+      accessCodeRef: params.accessCodeRef.trim(),
+      notes: params.notes?.trim() || null,
+      createdAt: nowIso(),
+    };
+    standalone.privateServers.unshift(rec);
+    return rec;
+  }
+  return invoke<PrivateServerRecord>("create_private_server", {
+    gameId: params.gameId,
+    name: params.name,
+    accessCodeRef: params.accessCodeRef,
+    notes: params.notes ?? null,
+  });
+}
 
-  async updatePrivateServer(params: {
-    id: string;
-    name: string;
-    accessCodeRef: string;
-    notes?: string | null;
-  }): Promise<PrivateServerRecord> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<PrivateServerRecord>("update_private_server", {
-      id: params.id,
-      name: params.name,
-      accessCodeRef: params.accessCodeRef,
-      notes: params.notes ?? null,
-    });
-  },
+export async function updatePrivateServer(params: {
+  id: string;
+  name: string;
+  accessCodeRef: string;
+  notes?: string | null;
+}): Promise<PrivateServerRecord> {
+  if (!isTauriRuntime()) {
+    const ps = standalone.privateServers.find((item) => item.id === params.id);
+    if (!ps) throw new Error("Servidor privado no encontrado");
+    ps.name = params.name.trim();
+    ps.accessCodeRef = params.accessCodeRef.trim();
+    ps.notes = params.notes?.trim() || null;
+    return { ...ps };
+  }
+  return invoke<PrivateServerRecord>("update_private_server", {
+    id: params.id,
+    name: params.name,
+    accessCodeRef: params.accessCodeRef,
+    notes: params.notes ?? null,
+  });
+}
 
-  async deletePrivateServer(id: string): Promise<boolean> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<boolean>("delete_private_server", { id });
-  },
+export async function deletePrivateServer(id: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const before = standalone.privateServers.length;
+    standalone.privateServers = standalone.privateServers.filter((ps) => ps.id !== id);
+    return standalone.privateServers.length < before;
+  }
+  return invoke<boolean>("delete_private_server", { id });
+}
 
-  // Instances & Win32
-  async getMultiInstanceStatus(): Promise<MultiInstanceStatus> {
-    if (!isTauriRuntime()) {
-      return {
-        guardState: "standalone",
-        robloxExePath: null,
-        activeSupervisedCount: 0,
-      };
-    }
-    return invoke<MultiInstanceStatus>("get_multi_instance_status");
-  },
+// ============================================================
+// Procesos, Lanzador Oficial y Workspace Win32
+// ============================================================
 
-  async listSupervisedInstances(): Promise<SupervisedInstance[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<SupervisedInstance[]>("list_supervised_instances");
-  },
+export async function getLauncherStatus(): Promise<LauncherEnvironmentStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      launchMode: "official_protocol_uri",
+      robloxExePath: null,
+      activeDetectedCount: 0,
+      activeSupervisedCount: 0,
+      hasSavedWindowLayout: false,
+    };
+  }
+  return invoke<LauncherEnvironmentStatus>("get_launcher_status");
+}
 
-  async launchRobloxInstances(params: {
-    accountIds: string[];
-    placeId: number;
-    gameId?: string | null;
-    gameName?: string | null;
-    privateServerId?: string | null;
-    jobId?: string | null;
-  }): Promise<LaunchAccountResult[]> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<LaunchAccountResult[]>("launch_roblox_instances", {
-      accountIds: params.accountIds,
+export async function listSupervisedInstances(): Promise<SupervisedInstance[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<SupervisedInstance[]>("list_supervised_instances");
+}
+
+export async function launchRobloxExperience(params: {
+  placeId: number;
+  gameName?: string | null;
+  privateServerId?: string | null;
+  jobId?: string | null;
+}): Promise<OfficialLaunchResult> {
+  if (!isTauriRuntime()) {
+    const uri = `roblox://experiences/start?placeId=${params.placeId}`;
+    pushStandaloneLog("info", "launcher", `Lanzamiento oficial simulado: ${uri}`);
+    return {
+      success: true,
       placeId: params.placeId,
-      gameId: params.gameId ?? null,
-      gameName: params.gameName ?? null,
-      privateServerId: params.privateServerId ?? null,
-      jobId: params.jobId ?? null,
-    });
-  },
+      uri,
+      message: "Vista previa web: en Windows abrirá el protocolo oficial roblox://.",
+    };
+  }
+  return invoke<OfficialLaunchResult>("launch_roblox_experience", {
+    placeId: params.placeId,
+    gameName: params.gameName ?? null,
+    privateServerId: params.privateServerId ?? null,
+    jobId: params.jobId ?? null,
+  });
+}
 
-  async focusInstance(pid: number): Promise<boolean> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<boolean>("focus_instance", { pid });
-  },
+export async function superviseProcess(params: {
+  pid: number;
+  startTimeSecs: number;
+  accountId?: string | null;
+  accountUsername?: string | null;
+  gameName?: string | null;
+  placeId?: number | null;
+}): Promise<SupervisedInstance[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<SupervisedInstance[]>("supervise_process", {
+    pid: params.pid,
+    startTimeSecs: params.startTimeSecs,
+    accountId: params.accountId ?? null,
+    accountUsername: params.accountUsername ?? null,
+    gameName: params.gameName ?? null,
+    placeId: params.placeId ?? null,
+  });
+}
 
-  async relaunchInstance(pid: number): Promise<LaunchAccountResult> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<LaunchAccountResult>("relaunch_instance", { pid });
-  },
+export async function unsuperviseProcess(instanceId: string): Promise<SupervisedInstance[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<SupervisedInstance[]>("unsupervise_process", { instanceId });
+}
 
-  async closeInstance(pid: number): Promise<boolean> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<boolean>("close_instance", { pid });
-  },
+export async function focusInstance(pid: number, startTimeSecs?: number): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("focus_instance", { pid, startTimeSecs: startTimeSecs ?? null });
+}
 
-  async closeAllInstances(): Promise<number> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<number>("close_all_instances");
-  },
+export async function closeInstance(
+  pid: number,
+  startTimeSecs?: number,
+  force = false,
+): Promise<CloseProcessResult> {
+  if (!isTauriRuntime()) {
+    return {
+      pid,
+      closed: false,
+      method: "none",
+      message: "Control de procesos disponible en Windows nativo.",
+    };
+  }
+  return invoke<CloseProcessResult>("close_instance", {
+    pid,
+    startTimeSecs: startTimeSecs ?? null,
+    force,
+  });
+}
 
-  async getMonitors(): Promise<MonitorInfo[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<MonitorInfo[]>("get_monitors");
-  },
+export async function closeAllInstances(force = false): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return invoke<number>("close_all_instances", { force });
+}
 
-  async applyInstancesGridLayout(options: GridLayoutOptions): Promise<number> {
-    if (!isTauriRuntime()) throw new Error(DESKTOP_REQUIRED_MSG);
-    return invoke<number>("apply_instances_grid_layout", { options });
-  },
+export async function getMonitors(): Promise<MonitorInfo[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        index: 0,
+        device: "DISPLAY1 (Vista previa)",
+        workArea: { left: 0, top: 0, right: 1920, bottom: 1040 },
+        isPrimary: true,
+      },
+    ];
+  }
+  return invoke<MonitorInfo[]>("get_monitors");
+}
 
-  async confirmAppClose(closeInstances: boolean): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("confirm_app_close", { closeInstances });
-  },
+export async function applyInstancesGridLayout(options: GridLayoutOptions): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return invoke<number>("apply_instances_grid_layout", { options });
+}
 
-  // Event Listeners
-  async onActivityLogged(
-    callback: (entry: ActivityLogEntry) => void
-  ): Promise<UnlistenFn> {
-    if (!isTauriRuntime()) return () => {};
-    return listen<{ entry: ActivityLogEntry }>(TAURI_EVENTS.ACTIVITY_LOGGED, (event) => {
-      if (event.payload?.entry) callback(event.payload.entry);
-    });
-  },
+export async function restorePreviousWindowLayout(): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return invoke<number>("restore_previous_window_layout");
+}
 
-  async onProcessSnapshot(
-    callback: (snapshot: ProcessSnapshot) => void
-  ): Promise<UnlistenFn> {
-    if (!isTauriRuntime()) return () => {};
-    return listen<{ snapshot: ProcessSnapshot }>(TAURI_EVENTS.PROCESS_SNAPSHOT, (event) => {
-      if (event.payload?.snapshot) callback(event.payload.snapshot);
-    });
-  },
+export async function listWorkspaceProfiles(): Promise<WorkspaceProfile[]> {
+  if (!isTauriRuntime()) return [...standalone.workspaceProfiles];
+  return invoke<WorkspaceProfile[]>("list_workspace_profiles");
+}
 
-  async onInstancesUpdated(
-    callback: (instances: SupervisedInstance[]) => void
-  ): Promise<UnlistenFn> {
-    if (!isTauriRuntime()) return () => {};
-    return listen<{ instances: SupervisedInstance[] }>(
-      TAURI_EVENTS.INSTANCES_UPDATED,
-      (event) => {
-        if (event.payload?.instances) callback(event.payload.instances);
-      }
+export async function createWorkspaceProfile(params: {
+  name: string;
+  description?: string | null;
+  expectedWindows: number;
+  layoutMode: string;
+  cols?: number | null;
+  rows?: number | null;
+  monitorIndex?: number | null;
+  spanAllMonitors: boolean;
+  gap: number;
+  margin: number;
+}): Promise<WorkspaceProfile> {
+  if (!isTauriRuntime()) {
+    const ts = nowIso();
+    const prof: WorkspaceProfile = {
+      id: makeId("wsp"),
+      name: params.name.trim(),
+      description: params.description?.trim() || null,
+      expectedWindows: params.expectedWindows,
+      layoutMode: params.layoutMode,
+      cols: params.cols ?? null,
+      rows: params.rows ?? null,
+      monitorIndex: params.monitorIndex ?? null,
+      spanAllMonitors: params.spanAllMonitors,
+      gap: params.gap,
+      margin: params.margin,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    standalone.workspaceProfiles.unshift(prof);
+    return prof;
+  }
+  return invoke<WorkspaceProfile>("create_workspace_profile", {
+    name: params.name,
+    description: params.description ?? null,
+    expectedWindows: params.expectedWindows,
+    layoutMode: params.layoutMode,
+    cols: params.cols ?? null,
+    rows: params.rows ?? null,
+    monitorIndex: params.monitorIndex ?? null,
+    spanAllMonitors: params.spanAllMonitors,
+    gap: params.gap,
+    margin: params.margin,
+  });
+}
+
+export async function deleteWorkspaceProfile(id: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const before = standalone.workspaceProfiles.length;
+    standalone.workspaceProfiles = standalone.workspaceProfiles.filter((p) => p.id !== id);
+    return standalone.workspaceProfiles.length < before;
+  }
+  return invoke<boolean>("delete_workspace_profile", { id });
+}
+
+export async function confirmAppClose(closeInstances: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("confirm_app_close", { closeInstances });
+}
+
+// ============================================================
+// Suscripción a eventos IPC
+// ============================================================
+
+export async function subscribeToBackendEvents(handlers: {
+  onProcessUpdated?: (snapshot: ProcessSnapshot) => void;
+  onActivityLogged?: (entry: ActivityLogEntry) => void;
+  onPreferenceUpdated?: (pref: AppPreference) => void;
+  onTelemetryUpdated?: (telemetry: AppSelfTelemetry) => void;
+  onCloseConfirmationRequested?: (payload: CloseConfirmationPayload) => void;
+}): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+
+  const unlisteners: UnlistenFn[] = [];
+  if (handlers.onProcessUpdated) {
+    unlisteners.push(
+      await listen<ProcessSnapshot>("process://updated", (e) =>
+        handlers.onProcessUpdated?.(e.payload),
+      ),
     );
-  },
-
-  async onCloseConfirmationRequired(
-    callback: (payload: CloseConfirmationEvent) => void
-  ): Promise<UnlistenFn> {
-    if (!isTauriRuntime()) return () => {};
-    return listen<CloseConfirmationEvent>(
-      TAURI_EVENTS.CLOSE_CONFIRMATION_REQUIRED,
-      (event) => {
-        if (event.payload) callback(event.payload);
-      }
+  }
+  if (handlers.onActivityLogged) {
+    unlisteners.push(
+      await listen<ActivityLogEntry>("activity://logged", (e) =>
+        handlers.onActivityLogged?.(e.payload),
+      ),
     );
-  },
+  }
+  if (handlers.onPreferenceUpdated) {
+    unlisteners.push(
+      await listen<AppPreference>("preference://updated", (e) =>
+        handlers.onPreferenceUpdated?.(e.payload),
+      ),
+    );
+  }
+  if (handlers.onTelemetryUpdated) {
+    unlisteners.push(
+      await listen<AppSelfTelemetry>("telemetry://updated", (e) =>
+        handlers.onTelemetryUpdated?.(e.payload),
+      ),
+    );
+  }
+  if (handlers.onCloseConfirmationRequested) {
+    unlisteners.push(
+      await listen<CloseConfirmationPayload>("app://confirm-close", (e) =>
+        handlers.onCloseConfirmationRequested?.(e.payload),
+      ),
+    );
+  }
 
-  async onAccountLoginResult(
-    callback: (payload: AccountLoginResultEvent) => void
-  ): Promise<UnlistenFn> {
-    if (!isTauriRuntime()) return () => {};
-    return listen<AccountLoginResultEvent>(TAURI_EVENTS.ACCOUNT_LOGIN_RESULT, (event) => {
-      if (event.payload) callback(event.payload);
-    });
-  },
-};
+  return () => {
+    for (const unlisten of unlisteners) {
+      try {
+        unlisten();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  };
+}

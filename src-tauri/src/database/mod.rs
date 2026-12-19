@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::errors::AppError;
 pub use repository::{
     AccountGroup, AccountRecord, ActivityLogEntry, AppPreference, EntityCounts, GameRecord,
-    PrivateServerRecord,
+    PrivateServerRecord, WorkspaceProfile,
 };
 
 pub struct Database {
@@ -106,6 +106,81 @@ impl Database {
     pub fn set_preference(&self, key: &str, value: &str) -> Result<AppPreference, AppError> {
         let conn = self.lock_conn()?;
         repository::upsert_preference(&conn, key, value)
+    }
+
+    pub fn reset_default_preferences(&self) -> Result<Vec<AppPreference>, AppError> {
+        let mut conn = self.lock_conn()?;
+        repository::reset_default_preferences(&mut conn)
+    }
+
+    pub fn create_backup(&self, backup_path: &std::path::Path) -> Result<String, AppError> {
+        let conn = self.lock_conn()?;
+        repository::create_consistent_backup(&conn, backup_path)
+    }
+
+    // Workspace Profiles
+    pub fn list_workspace_profiles(&self) -> Result<Vec<WorkspaceProfile>, AppError> {
+        let conn = self.lock_conn()?;
+        repository::query_workspace_profiles(&conn)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_workspace_profile(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        expected_windows: i64,
+        layout_mode: &str,
+        cols: Option<i64>,
+        rows: Option<i64>,
+        monitor_index: Option<i64>,
+        span_all_monitors: bool,
+        gap: i64,
+        margin: i64,
+    ) -> Result<WorkspaceProfile, AppError> {
+        let conn = self.lock_conn()?;
+        repository::insert_workspace_profile(
+            &conn,
+            name,
+            description,
+            expected_windows,
+            layout_mode,
+            cols,
+            rows,
+            monitor_index,
+            span_all_monitors,
+            gap,
+            margin,
+        )
+    }
+
+    pub fn delete_workspace_profile(&self, id: &str) -> Result<bool, AppError> {
+        let conn = self.lock_conn()?;
+        repository::delete_workspace_profile(&conn, id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_account_profile(
+        &self,
+        username: &str,
+        display_name: Option<&str>,
+        roblox_user_id: Option<i64>,
+        avatar_url: Option<&str>,
+        group_id: Option<&str>,
+        status: Option<&str>,
+        notes: Option<&str>,
+    ) -> Result<AccountRecord, AppError> {
+        let conn = self.lock_conn()?;
+        repository::insert_account_profile(
+            &conn,
+            username,
+            display_name,
+            roblox_user_id,
+            avatar_url,
+            group_id,
+            status,
+            notes,
+        )
     }
 
     // Account Groups

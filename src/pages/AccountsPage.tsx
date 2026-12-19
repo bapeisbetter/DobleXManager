@@ -1,15 +1,13 @@
 import React, { useMemo, useState } from "react";
 import {
-  CheckCircle2,
   FolderPlus,
-  Globe,
-  KeyRound,
-  Pencil,
-  Radio,
-  RefreshCw,
+  LayoutGrid,
+  List,
+  Plus,
+  Search,
   ShieldCheck,
   Trash2,
-  User,
+  UserPlus,
   Users,
 } from "lucide-react";
 import {
@@ -18,113 +16,57 @@ import {
   Card,
   CardBody,
   CardHeader,
-  Dropdown,
   EmptyState,
   Input,
   Modal,
 } from "@/components";
-import { useAppStore } from "@/hooks/useAppStore";
-import { backendService, extractErrorMessage } from "@/services/tauriClient";
-import type { AccountGroup, AccountRecord, RobloxPresence } from "@/types/backend";
-
-const GROUP_COLORS = ["#8B35E8", "#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#EC4899"];
-
-function statusVariant(status: AccountRecord["status"]): "success" | "danger" | "warning" | "neutral" {
-  switch (status) {
-    case "verified":
-      return "success";
-    case "expired":
-      return "danger";
-    case "locked":
-      return "warning";
-    default:
-      return "neutral";
-  }
-}
-
-function presenceLabel(presence?: RobloxPresence): { label: string; variant: "success" | "accent" | "neutral" } {
-  if (!presence) return { label: "Sin consultar", variant: "neutral" };
-  switch (presence.presenceType) {
-    case 2:
-      return {
-        label: presence.lastLocation ? `En juego: ${presence.lastLocation}` : "En juego",
-        variant: "success",
-      };
-    case 1:
-      return { label: "En línea (Web)", variant: "accent" };
-    case 3:
-      return { label: "En Studio", variant: "accent" };
-    default:
-      return { label: "Desconectado", variant: "neutral" };
-  }
-}
+import { useAccounts, useAppShell } from "@/hooks/useAppStore";
 
 export const AccountsPage: React.FC = () => {
+  const { searchQuery } = useAppShell();
   const {
     accounts,
     accountGroups,
-    backendMode,
-    searchQuery,
-    refreshAccountsData,
-    pushNotification,
-  } = useAppStore();
+    lookupPublicUser,
+    createAccount,
+    deleteAccount,
+    bulkAssignGroup,
+    bulkDeleteAccounts,
+    createGroup,
+    deleteGroup,
+  } = useAccounts();
 
-  const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>("all");
-  const [presenceMap, setPresenceMap] = useState<Record<number, RobloxPresence>>({});
-  const [isRefreshingPresence, setIsRefreshingPresence] = useState(false);
-  const [verifyingId, setVerifyingId] = useState<string | null>(null);
-  const [isLaunchingWebLogin, setIsLaunchingWebLogin] = useState(false);
+  const [viewMode, setViewMode] = useState<"cards" | "list">("cards");
+  const [groupFilter, setGroupFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<"username" | "recent">("username");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkGroupTarget, setBulkGroupTarget] = useState<string>("");
 
-  // Manual cookie modal
-  const [cookieModalOpen, setCookieModalOpen] = useState(false);
-  const [cookieValue, setCookieValue] = useState("");
-  const [cookieGroupId, setCookieGroupId] = useState<string>("");
-  const [cookieNotes, setCookieNotes] = useState("");
-  const [isSavingCookie, setIsSavingCookie] = useState(false);
+  const [showAddAccount, setShowAddAccount] = useState(false);
+  const [username, setUsername] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [robloxUserId, setRobloxUserId] = useState<number | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [accountGroupId, setAccountGroupId] = useState("");
+  const [notes, setNotes] = useState("");
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
 
-  // Group modal
-  const [groupModalOpen, setGroupModalOpen] = useState(false);
-  const [editingGroup, setEditingGroup] = useState<AccountGroup | null>(null);
+  const [showAddGroup, setShowAddGroup] = useState(false);
   const [groupName, setGroupName] = useState("");
-  const [groupColor, setGroupColor] = useState(GROUP_COLORS[0]);
-  const [isSavingGroup, setIsSavingGroup] = useState(false);
-
-  // Edit account modal
-  const [editingAccount, setEditingAccount] = useState<AccountRecord | null>(null);
-  const [editGroupId, setEditGroupId] = useState<string>("");
-  const [editNotes, setEditNotes] = useState("");
-  const [isSavingAccount, setIsSavingAccount] = useState(false);
-
-  // Delete confirmations
-  const [deletingAccount, setDeletingAccount] = useState<AccountRecord | null>(null);
-  const [deletingGroup, setDeletingGroup] = useState<AccountGroup | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [groupColor, setGroupColor] = useState("#8B35E8");
 
   const groupMap = useMemo(() => {
-    const map: Record<string, AccountGroup> = {};
-    for (const g of accountGroups) {
-      map[g.id] = g;
-    }
+    const map = new Map<string, (typeof accountGroups)[number]>();
+    for (const g of accountGroups) map.set(g.id, g);
     return map;
   }, [accountGroups]);
 
-  const groupDropdownOptions = useMemo(
-    () => [
-      { value: "", label: "Sin grupo" },
-      ...accountGroups.map((g) => ({ value: g.id, label: g.name })),
-    ],
-    [accountGroups]
-  );
-
-  const filteredAccounts = useMemo(() => {
+  const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return accounts.filter((acc) => {
-      if (selectedGroupFilter === "ungrouped" && acc.groupId !== null) return false;
-      if (
-        selectedGroupFilter !== "all" &&
-        selectedGroupFilter !== "ungrouped" &&
-        acc.groupId !== selectedGroupFilter
-      ) {
+    const list = accounts.filter((acc) => {
+      if (groupFilter === "none" && acc.groupId !== null) return false;
+      if (groupFilter !== "all" && groupFilter !== "none" && acc.groupId !== groupFilter) {
         return false;
       }
       if (!q) return true;
@@ -134,471 +76,324 @@ export const AccountsPage: React.FC = () => {
         (acc.notes ?? "").toLowerCase().includes(q)
       );
     });
-  }, [accounts, selectedGroupFilter, searchQuery]);
+    return [...list].sort((a, b) =>
+      sortBy === "username"
+        ? a.username.localeCompare(b.username)
+        : b.updatedAt.localeCompare(a.updatedAt),
+    );
+  }, [accounts, groupFilter, searchQuery, sortBy]);
 
-  const handleOpenWebLogin = async () => {
-    setIsLaunchingWebLogin(true);
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const handleLookup = async () => {
+    if (!username.trim()) return;
+    setLookingUp(true);
+    setLookupError(null);
     try {
-      const targetGroup =
-        selectedGroupFilter !== "all" && selectedGroupFilter !== "ungrouped"
-          ? selectedGroupFilter
-          : null;
-      await backendService.openRobloxLoginWindow(targetGroup);
-      pushNotification({
-        type: "info",
-        title: "Ventana de inicio de sesión abierta",
-        message: "Inicia sesión en Roblox. La cookie .ROBLOSECURITY se capturará de forma cifrada.",
-      });
+      const pub = await lookupPublicUser(username.trim());
+      setUsername(pub.username);
+      setDisplayName(pub.displayName);
+      setRobloxUserId(pub.userId);
+      setAvatarUrl(pub.avatarUrl);
     } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "No se pudo abrir el login WebView",
-        message: extractErrorMessage(err),
-      });
+      setLookupError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsLaunchingWebLogin(false);
+      setLookingUp(false);
     }
   };
 
-  const handleSaveCookieAccount = async () => {
-    const trimmed = cookieValue.trim();
-    if (!trimmed) {
-      pushNotification({
-        type: "warning",
-        title: "Cookie requerida",
-        message: "Pega la cookie .ROBLOSECURITY para validar la cuenta.",
-      });
-      return;
-    }
-    setIsSavingCookie(true);
-    try {
-      const saved = await backendService.addAccountByCookie(
-        trimmed,
-        cookieGroupId || null,
-        cookieNotes.trim() || null
-      );
-      setCookieValue("");
-      setCookieNotes("");
-      setCookieGroupId("");
-      setCookieModalOpen(false);
-      await refreshAccountsData();
-      pushNotification({
-        type: "success",
-        title: "Cuenta vinculada",
-        message: `${saved.username} validada y almacenada con cifrado DPAPI.`,
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "No se pudo vincular la cuenta",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setIsSavingCookie(false);
-    }
+  const handleCreateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!username.trim()) return;
+    await createAccount({
+      username: username.trim(),
+      displayName: displayName.trim() || null,
+      robloxUserId,
+      avatarUrl,
+      groupId: accountGroupId || null,
+      notes: notes.trim() || null,
+    });
+    setUsername("");
+    setDisplayName("");
+    setRobloxUserId(null);
+    setAvatarUrl(null);
+    setAccountGroupId("");
+    setNotes("");
+    setShowAddAccount(false);
   };
 
-  const handleVerifySession = async (account: AccountRecord) => {
-    setVerifyingId(account.id);
-    try {
-      const updated = await backendService.verifyAccountSession(account.id);
-      await refreshAccountsData();
-      pushNotification({
-        type: updated.status === "verified" ? "success" : "warning",
-        title: `Sesión de ${updated.username}`,
-        message:
-          updated.status === "verified"
-            ? "Credencial válida y activa en Roblox."
-            : `Estado actualizado a: ${updated.status}.`,
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "Error al verificar sesión",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setVerifyingId(null);
-    }
-  };
-
-  const handleRefreshPresence = async () => {
-    setIsRefreshingPresence(true);
-    try {
-      const list = await backendService.getAccountsPresence();
-      const next: Record<number, RobloxPresence> = {};
-      for (const item of list) {
-        next[item.userId] = item;
-      }
-      setPresenceMap(next);
-      pushNotification({
-        type: "info",
-        title: "Presencia actualizada",
-        message: `Se consultó el estado en vivo de ${list.length} cuenta(s).`,
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "Error al consultar presencia",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setIsRefreshingPresence(false);
-    }
-  };
-
-  const openCreateGroupModal = () => {
-    setEditingGroup(null);
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!groupName.trim()) return;
+    await createGroup(groupName.trim(), groupColor);
     setGroupName("");
-    setGroupColor(GROUP_COLORS[0]);
-    setGroupModalOpen(true);
-  };
-
-  const openEditGroupModal = (group: AccountGroup) => {
-    setEditingGroup(group);
-    setGroupName(group.name);
-    setGroupColor(group.colorHex);
-    setGroupModalOpen(true);
-  };
-
-  const handleSaveGroup = async () => {
-    const trimmed = groupName.trim();
-    if (!trimmed) return;
-    setIsSavingGroup(true);
-    try {
-      if (editingGroup) {
-        await backendService.updateAccountGroup(editingGroup.id, trimmed, groupColor);
-      } else {
-        await backendService.createAccountGroup(trimmed, groupColor);
-      }
-      setGroupModalOpen(false);
-      await refreshAccountsData();
-      pushNotification({
-        type: "success",
-        title: editingGroup ? "Grupo actualizado" : "Grupo creado",
-        message: trimmed,
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "Error al guardar grupo",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setIsSavingGroup(false);
-    }
-  };
-
-  const openEditAccountModal = (account: AccountRecord) => {
-    setEditingAccount(account);
-    setEditGroupId(account.groupId ?? "");
-    setEditNotes(account.notes ?? "");
-  };
-
-  const handleSaveAccountEdit = async () => {
-    if (!editingAccount) return;
-    setIsSavingAccount(true);
-    try {
-      await backendService.updateAccount(
-        editingAccount.id,
-        editGroupId || null,
-        editNotes.trim() || null
-      );
-      setEditingAccount(null);
-      await refreshAccountsData();
-      pushNotification({
-        type: "success",
-        title: "Cuenta actualizada",
-        message: editingAccount.username,
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "Error al actualizar cuenta",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setIsSavingAccount(false);
-    }
-  };
-
-  const handleConfirmDeleteAccount = async () => {
-    if (!deletingAccount) return;
-    setIsDeleting(true);
-    try {
-      await backendService.deleteAccount(deletingAccount.id);
-      setDeletingAccount(null);
-      await refreshAccountsData();
-      pushNotification({
-        type: "success",
-        title: "Cuenta eliminada",
-        message: "Metadatos y credencial cifrada borrados de forma segura.",
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "Error al eliminar cuenta",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setIsDeleting(false);
-    }
-  };
-
-  const handleConfirmDeleteGroup = async () => {
-    if (!deletingGroup) return;
-    setIsDeleting(true);
-    try {
-      await backendService.deleteAccountGroup(deletingGroup.id);
-      if (selectedGroupFilter === deletingGroup.id) {
-        setSelectedGroupFilter("all");
-      }
-      setDeletingGroup(null);
-      await refreshAccountsData();
-      pushNotification({
-        type: "success",
-        title: "Grupo eliminado",
-        message: "Las cuentas asociadas pasaron a Sin grupo.",
-      });
-    } catch (err) {
-      pushNotification({
-        type: "error",
-        title: "Error al eliminar grupo",
-        message: extractErrorMessage(err),
-      });
-    } finally {
-      setIsDeleting(false);
-    }
+    setShowAddGroup(false);
   };
 
   return (
-    <>
-      <Card>
-        <CardHeader
-          title="Grupos de cuentas"
-          subtitle="Organiza tus cuentas locales para lanzar en lote desde Open Roblox"
-          action={
+    <div className="dx-page-stack">
+      <div className="dx-security-callout">
+        <ShieldCheck size={16} color="#22C55E" />
+        <span>
+          <strong>Modo de perfiles seguro:</strong> DobleXManager no captura ni almacena cookies{" "}
+          <code>.ROBLOSECURITY</code> ni contraseñas. Solo guarda perfiles locales y consulta datos
+          públicos oficiales de Roblox.
+        </span>
+      </div>
+
+      <div className="dx-toolbar">
+        <div className="dx-inline-actions">
+          <select
+            aria-label="Filtrar por grupo"
+            className="dx-select"
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+          >
+            <option value="all">Todos los grupos ({accounts.length})</option>
+            <option value="none">Sin grupo</option>
+            {accountGroups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Ordenar perfiles"
+            className="dx-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as "username" | "recent")}
+          >
+            <option value="username">Orden: Nombre A–Z</option>
+            <option value="recent">Orden: Recientes</option>
+          </select>
+
+          <Button
+            variant={viewMode === "cards" ? "primary" : "ghost"}
+            size="sm"
+            aria-label="Vista en tarjetas"
+            leftIcon={<LayoutGrid size={14} />}
+            onClick={() => setViewMode("cards")}
+          >
+            Tarjetas
+          </Button>
+          <Button
+            variant={viewMode === "list" ? "primary" : "ghost"}
+            size="sm"
+            aria-label="Vista en lista"
+            leftIcon={<List size={14} />}
+            onClick={() => setViewMode("list")}
+          >
+            Lista
+          </Button>
+        </div>
+
+        <div className="dx-inline-actions">
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<FolderPlus size={14} />}
+            onClick={() => setShowAddGroup(true)}
+          >
+            Nuevo grupo
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<UserPlus size={14} />}
+            onClick={() => setShowAddAccount(true)}
+          >
+            Agregar perfil
+          </Button>
+        </div>
+      </div>
+
+      {selectedIds.length > 0 && (
+        <div className="dx-bulk-bar">
+          <span>
+            <strong>{selectedIds.length}</strong> perfil(es) seleccionado(s)
+          </span>
+          <div className="dx-inline-actions">
+            <select
+              aria-label="Grupo destino para acción masiva"
+              className="dx-select"
+              value={bulkGroupTarget}
+              onChange={(e) => setBulkGroupTarget(e.target.value)}
+            >
+              <option value="">Quitar grupo</option>
+              {accountGroups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  Asignar a: {g.name}
+                </option>
+              ))}
+            </select>
             <Button
               variant="secondary"
               size="sm"
-              leftIcon={<FolderPlus size={14} />}
-              onClick={openCreateGroupModal}
+              onClick={() => {
+                void bulkAssignGroup(selectedIds, bulkGroupTarget || null);
+                setSelectedIds([]);
+              }}
             >
-              Nuevo grupo
+              Aplicar grupo
             </Button>
-          }
-        />
-        <CardBody>
-          <div className="dx-pill-row" role="tablist" aria-label="Filtrar por grupo">
-            <button
-              type="button"
-              className={`dx-chip-btn ${selectedGroupFilter === "all" ? "dx-chip-btn--active" : ""}`.trim()}
-              onClick={() => setSelectedGroupFilter("all")}
+            <Button
+              variant="danger"
+              size="sm"
+              leftIcon={<Trash2 size={13} />}
+              onClick={() => {
+                void bulkDeleteAccounts(selectedIds);
+                setSelectedIds([]);
+              }}
             >
-              Todas ({accounts.length})
-            </button>
-            <button
-              type="button"
-              className={`dx-chip-btn ${selectedGroupFilter === "ungrouped" ? "dx-chip-btn--active" : ""}`.trim()}
-              onClick={() => setSelectedGroupFilter("ungrouped")}
-            >
-              Sin grupo ({accounts.filter((a) => !a.groupId).length})
-            </button>
-            {accountGroups.map((group) => {
-              const count = accounts.filter((a) => a.groupId === group.id).length;
-              return (
-                <div key={group.id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                  <button
-                    type="button"
-                    className={`dx-chip-btn ${selectedGroupFilter === group.id ? "dx-chip-btn--active" : ""}`.trim()}
-                    onClick={() => setSelectedGroupFilter(group.id)}
-                  >
-                    <span className="dx-color-dot" style={{ backgroundColor: group.colorHex }} />
-                    {group.name} ({count})
-                  </button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    aria-label={`Editar grupo ${group.name}`}
-                    onClick={() => openEditGroupModal(group)}
-                    leftIcon={<Pencil size={12} />}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    aria-label={`Eliminar grupo ${group.name}`}
-                    onClick={() => setDeletingGroup(group)}
-                    leftIcon={<Trash2 size={12} />}
-                  />
-                </div>
-              );
-            })}
+              Eliminar seleccionados
+            </Button>
           </div>
-        </CardBody>
-      </Card>
+        </div>
+      )}
 
-      <Card>
-        <CardHeader
-          title="Cuentas de Roblox"
-          subtitle="Almacenamiento cifrado con DPAPI local; SQLite conserva únicamente metadatos"
-          action={
-            <div className="dx-actions-row">
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={isRefreshingPresence}
-                disabled={accounts.length === 0 || backendMode !== "tauri"}
-                leftIcon={<Radio size={14} />}
-                onClick={() => void handleRefreshPresence()}
+      {accountGroups.length > 0 && (
+        <div className="dx-chip-row">
+          {accountGroups.map((g) => (
+            <span key={g.id} className="dx-group-pill" style={{ borderColor: g.colorHex }}>
+              <span className="dx-group-dot" style={{ backgroundColor: g.colorHex }} />
+              {g.name}
+              <button
+                type="button"
+                className="dx-group-pill__del"
+                aria-label={`Eliminar grupo ${g.name}`}
+                onClick={() => void deleteGroup(g.id)}
               >
-                Presencia
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                leftIcon={<KeyRound size={14} />}
-                onClick={() => setCookieModalOpen(true)}
-              >
-                Ingreso por cookie
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                loading={isLaunchingWebLogin}
-                leftIcon={<Globe size={14} />}
-                onClick={() => void handleOpenWebLogin()}
-              >
-                Iniciar sesión WebView
-              </Button>
-            </div>
-          }
-        />
-        <CardBody>
-          {filteredAccounts.length === 0 ? (
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {filtered.length === 0 ? (
+        <Card>
+          <CardBody>
             <EmptyState
-              icon={<Users size={22} />}
-              title="Sin cuentas registradas"
-              description={
-                accounts.length === 0
-                  ? "Vincula tu primera cuenta con el navegador seguro WebView o ingresando tu cookie .ROBLOSECURITY validada."
-                  : "No hay cuentas que coincidan con el filtro o búsqueda actual."
-              }
+              icon={<Users size={26} />}
+              title="Sin perfiles registrados"
+              description="Agrega perfiles de Roblox para organizarlos por grupos, notas y consulta de datos públicos."
               actions={
-                accounts.length === 0 ? (
-                  <div className="dx-actions-row">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      leftIcon={<Globe size={14} />}
-                      onClick={() => void handleOpenWebLogin()}
-                    >
-                      Iniciar sesión WebView
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      leftIcon={<KeyRound size={14} />}
-                      onClick={() => setCookieModalOpen(true)}
-                    >
-                      Ingreso por cookie
-                    </Button>
-                  </div>
-                ) : undefined
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Plus size={14} />}
+                  onClick={() => setShowAddAccount(true)}
+                >
+                  Crear primer perfil
+                </Button>
               }
             />
-          ) : (
-            <div className="dx-table-scroll">
+          </CardBody>
+        </Card>
+      ) : viewMode === "cards" ? (
+        <div className="dx-card-grid">
+          {filtered.map((acc) => {
+            const grp = acc.groupId ? groupMap.get(acc.groupId) : undefined;
+            const checked = selectedIds.includes(acc.id);
+            return (
+              <Card key={acc.id}>
+                <CardBody>
+                  <div className="dx-account-card">
+                    <div className="dx-account-card__top">
+                      <label className="dx-checkbox-inline">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSelect(acc.id)}
+                        />
+                        <strong>{acc.displayName || acc.username}</strong>
+                      </label>
+                      <Badge variant={acc.status === "active" ? "success" : "neutral"}>
+                        {acc.status}
+                      </Badge>
+                    </div>
+                    <div className="dx-cell-sub">
+                      @{acc.username}
+                      {acc.robloxUserId ? ` · ID ${acc.robloxUserId}` : ""}
+                    </div>
+                    {grp && (
+                      <div className="dx-account-card__tags">
+                        <span className="dx-group-pill" style={{ borderColor: grp.colorHex }}>
+                          <span className="dx-group-dot" style={{ backgroundColor: grp.colorHex }} />
+                          {grp.name}
+                        </span>
+                      </div>
+                    )}
+                    {acc.notes && <p className="dx-account-card__notes">{acc.notes}</p>}
+                    <div className="dx-account-card__footer">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        leftIcon={<Trash2 size={13} />}
+                        onClick={() => void deleteAccount(acc.id)}
+                      >
+                        Eliminar
+                      </Button>
+                    </div>
+                  </div>
+                </CardBody>
+              </Card>
+            );
+          })}
+        </div>
+      ) : (
+        <Card>
+          <CardHeader title="Lista de Perfiles" subtitle={`${filtered.length} perfil(es)`} />
+          <CardBody>
+            <div className="dx-table-wrap">
               <table className="dx-table">
                 <thead>
                   <tr>
-                    <th>Cuenta</th>
+                    <th style={{ width: 36 }}>Sel</th>
+                    <th>Usuario</th>
                     <th>Grupo</th>
                     <th>Estado</th>
-                    <th>Presencia</th>
-                    <th>Credencial</th>
+                    <th>Notas</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredAccounts.map((acc) => {
-                    const group = acc.groupId ? groupMap[acc.groupId] : undefined;
-                    const presence = acc.robloxUserId ? presenceMap[acc.robloxUserId] : undefined;
-                    const presInfo = presenceLabel(presence);
+                  {filtered.map((acc) => {
+                    const grp = acc.groupId ? groupMap.get(acc.groupId) : undefined;
                     return (
                       <tr key={acc.id}>
                         <td>
-                          <div className="dx-account-cell">
-                            <div className="dx-avatar">
-                              {acc.avatarUrl ? (
-                                <img src={acc.avatarUrl} alt={acc.username} />
-                              ) : (
-                                <User size={16} aria-hidden="true" />
-                              )}
-                            </div>
-                            <div>
-                              <div style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-                                {acc.displayName ?? acc.username}
-                              </div>
-                              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                                @{acc.username}
-                                {acc.robloxUserId ? ` · ID ${acc.robloxUserId}` : ""}
-                              </div>
-                            </div>
-                          </div>
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(acc.id)}
+                            onChange={() => toggleSelect(acc.id)}
+                          />
                         </td>
                         <td>
-                          {group ? (
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                              <span
-                                className="dx-color-dot"
-                                style={{ backgroundColor: group.colorHex }}
-                              />
-                              {group.name}
-                            </span>
-                          ) : (
-                            <span style={{ color: "var(--text-muted)" }}>Sin grupo</span>
-                          )}
+                          <strong>{acc.displayName || acc.username}</strong>
+                          <div className="dx-cell-sub">@{acc.username}</div>
                         </td>
+                        <td>{grp ? grp.name : "Sin grupo"}</td>
                         <td>
-                          <Badge variant={statusVariant(acc.status)} dot>
+                          <Badge variant={acc.status === "active" ? "success" : "neutral"}>
                             {acc.status}
                           </Badge>
                         </td>
+                        <td>{acc.notes || "—"}</td>
                         <td>
-                          <Badge variant={presInfo.variant}>{presInfo.label}</Badge>
-                        </td>
-                        <td>
-                          <Badge variant={acc.hasCredential ? "accent" : "warning"}>
-                            <ShieldCheck size={12} aria-hidden="true" />
-                            {acc.hasCredential ? "DPAPI" : "Sin cookie"}
-                          </Badge>
-                        </td>
-                        <td>
-                          <div className="dx-actions-row">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              loading={verifyingId === acc.id}
-                              onClick={() => void handleVerifySession(acc)}
-                              leftIcon={<RefreshCw size={13} />}
-                            >
-                              Verificar
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`Editar ${acc.username}`}
-                              onClick={() => openEditAccountModal(acc)}
-                              leftIcon={<Pencil size={13} />}
-                            />
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`Eliminar ${acc.username}`}
-                              onClick={() => setDeletingAccount(acc)}
-                              leftIcon={<Trash2 size={13} />}
-                            />
-                          </div>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            leftIcon={<Trash2 size={13} />}
+                            onClick={() => void deleteAccount(acc.id)}
+                          >
+                            Eliminar
+                          </Button>
                         </td>
                       </tr>
                     );
@@ -606,204 +401,115 @@ export const AccountsPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
-          )}
-        </CardBody>
-      </Card>
+          </CardBody>
+        </Card>
+      )}
 
-      {/* Modal: Ingreso manual por cookie */}
       <Modal
-        open={cookieModalOpen}
-        onClose={() => setCookieModalOpen(false)}
-        title="Vincular cuenta mediante cookie .ROBLOSECURITY"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setCookieModalOpen(false)}>
+        open={showAddAccount}
+        title="Agregar perfil de cuenta"
+        onClose={() => setShowAddAccount(false)}
+      >
+        <form className="dx-form-stack" onSubmit={(e) => void handleCreateAccount(e)}>
+          <div className="dx-inline-field">
+            <Input
+              label="Nombre de usuario Roblox"
+              placeholder="Ej. Builderman"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              required
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={lookingUp}
+              leftIcon={<Search size={13} />}
+              onClick={() => void handleLookup()}
+            >
+              Consultar API pública
+            </Button>
+          </div>
+          {lookupError && <div className="dx-form-error">{lookupError}</div>}
+          {robloxUserId && (
+            <div className="dx-form-hint">
+              Perfil público verificado: ID <strong>{robloxUserId}</strong> ({displayName})
+            </div>
+          )}
+
+          <Input
+            label="Nombre visible (opcional)"
+            placeholder="Alias o Display Name"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+          />
+
+          <label className="dx-field-label">
+            Grupo
+            <select
+              className="dx-select"
+              value={accountGroupId}
+              onChange={(e) => setAccountGroupId(e.target.value)}
+            >
+              <option value="">Sin grupo</option>
+              {accountGroups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <Input
+            label="Notas locales"
+            placeholder="Etiqueta, rol o propósito del perfil"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+          />
+
+          <div className="dx-modal-actions">
+            <Button type="button" variant="ghost" onClick={() => setShowAddAccount(false)}>
               Cancelar
             </Button>
-            <Button
-              variant="primary"
-              loading={isSavingCookie}
-              disabled={!cookieValue.trim() || isSavingCookie}
-              leftIcon={<CheckCircle2 size={14} />}
-              onClick={() => void handleSaveCookieAccount()}
-            >
-              Validar y guardar
+            <Button type="submit" variant="primary">
+              Guardar perfil
             </Button>
-          </>
-        }
-      >
-        <div className="dx-form-stack">
-          <p style={{ fontSize: 13, color: "var(--text-secondary)", margin: 0 }}>
-            La cookie se valida directamente contra <code>users.roblox.com</code> desde Rust y se
-            cifra con DPAPI local. Nunca se escribe en SQLite ni en los registros de actividad.
-          </p>
-          <div>
-            <label
-              htmlFor="dx-cookie-input"
-              style={{ display: "block", fontSize: 12.5, marginBottom: 6, color: "var(--text-secondary)" }}
-            >
-              Cookie .ROBLOSECURITY
-            </label>
-            <textarea
-              id="dx-cookie-input"
-              className="dx-textarea"
-              placeholder="_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you..."
-              value={cookieValue}
-              onChange={(e) => setCookieValue(e.target.value)}
-            />
           </div>
-          <Dropdown
-            ariaLabel="Grupo de la cuenta"
-            options={groupDropdownOptions}
-            value={cookieGroupId}
-            onChange={setCookieGroupId}
-          />
-          <Input
-            label="Notas opcionales"
-            placeholder="Ej. Cuenta principal de farmeo"
-            value={cookieNotes}
-            onChange={(e) => setCookieNotes(e.target.value)}
-          />
-        </div>
+        </form>
       </Modal>
 
-      {/* Modal: Crear/Editar Grupo */}
       <Modal
-        open={groupModalOpen}
-        onClose={() => setGroupModalOpen(false)}
-        title={editingGroup ? "Editar grupo de cuentas" : "Nuevo grupo de cuentas"}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setGroupModalOpen(false)}>
-              Cancelar
-            </Button>
-            <Button
-              variant="primary"
-              loading={isSavingGroup}
-              disabled={!groupName.trim() || isSavingGroup}
-              onClick={() => void handleSaveGroup()}
-            >
-              Guardar grupo
-            </Button>
-          </>
-        }
+        open={showAddGroup}
+        title="Crear grupo de perfiles"
+        onClose={() => setShowAddGroup(false)}
       >
-        <div className="dx-form-stack">
+        <form className="dx-form-stack" onSubmit={(e) => void handleCreateGroup(e)}>
           <Input
             label="Nombre del grupo"
-            placeholder="Ej. Main, Alts, Farm"
+            placeholder="Ej. Principales"
             value={groupName}
             onChange={(e) => setGroupName(e.target.value)}
+            required
           />
-          <div>
-            <span style={{ display: "block", fontSize: 12.5, marginBottom: 8, color: "var(--text-secondary)" }}>
-              Color identificador
-            </span>
-            <div className="dx-pill-row">
-              {GROUP_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  aria-label={`Color ${hex}`}
-                  className={`dx-chip-btn ${groupColor === hex ? "dx-chip-btn--active" : ""}`.trim()}
-                  onClick={() => setGroupColor(hex)}
-                >
-                  <span className="dx-color-dot" style={{ backgroundColor: hex }} />
-                  {hex}
-                </button>
-              ))}
-            </div>
+          <label className="dx-field-label">
+            Color identificador
+            <input
+              type="color"
+              value={groupColor}
+              onChange={(e) => setGroupColor(e.target.value)}
+              style={{ width: 64, height: 34, borderRadius: 6, border: "1px solid var(--border-subtle)" }}
+            />
+          </label>
+          <div className="dx-modal-actions">
+            <Button type="button" variant="ghost" onClick={() => setShowAddGroup(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary">
+              Crear grupo
+            </Button>
           </div>
-        </div>
+        </form>
       </Modal>
-
-      {/* Modal: Editar cuenta */}
-      <Modal
-        open={editingAccount !== null}
-        onClose={() => setEditingAccount(null)}
-        title={`Editar cuenta: ${editingAccount?.username ?? ""}`}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setEditingAccount(null)}>
-              Cancelar
-            </Button>
-            <Button
-              variant="primary"
-              loading={isSavingAccount}
-              onClick={() => void handleSaveAccountEdit()}
-            >
-              Guardar cambios
-            </Button>
-          </>
-        }
-      >
-        <div className="dx-form-stack">
-          <Dropdown
-            ariaLabel="Grupo asignado"
-            options={groupDropdownOptions}
-            value={editGroupId}
-            onChange={setEditGroupId}
-          />
-          <Input
-            label="Notas"
-            placeholder="Notas internas de la cuenta"
-            value={editNotes}
-            onChange={(e) => setEditNotes(e.target.value)}
-          />
-        </div>
-      </Modal>
-
-      {/* Modal: Confirmar borrado de cuenta */}
-      <Modal
-        open={deletingAccount !== null}
-        onClose={() => setDeletingAccount(null)}
-        title="Eliminar cuenta de forma segura"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setDeletingAccount(null)}>
-              Cancelar
-            </Button>
-            <Button
-              variant="danger"
-              loading={isDeleting}
-              onClick={() => void handleConfirmDeleteAccount()}
-            >
-              Eliminar cuenta
-            </Button>
-          </>
-        }
-      >
-        <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13.5 }}>
-          Se eliminará la cuenta <strong>{deletingAccount?.username}</strong> de SQLite junto con su
-          credencial DPAPI cifrada en el equipo. Esta acción no afecta tu cuenta en Roblox.
-        </p>
-      </Modal>
-
-      {/* Modal: Confirmar borrado de grupo */}
-      <Modal
-        open={deletingGroup !== null}
-        onClose={() => setDeletingGroup(null)}
-        title="Eliminar grupo"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setDeletingGroup(null)}>
-              Cancelar
-            </Button>
-            <Button
-              variant="danger"
-              loading={isDeleting}
-              onClick={() => void handleConfirmDeleteGroup()}
-            >
-              Eliminar grupo
-            </Button>
-          </>
-        }
-      >
-        <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13.5 }}>
-          ¿Eliminar el grupo <strong>{deletingGroup?.name}</strong>? Las cuentas vinculadas no se
-          borrarán y quedarán sin grupo asignado.
-        </p>
-      </Modal>
-    </>
+    </div>
   );
 };

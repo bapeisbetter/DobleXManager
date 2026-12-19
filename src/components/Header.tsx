@@ -138,9 +138,7 @@ export const Header: React.FC<HeaderProps> = ({
                   }}
                 >
                   <span>{item.label}</span>
-                  <Badge variant={item.phaseStatus === "phase-1" ? "accent" : "neutral"}>
-                    {item.plannedPhase ?? "Activo"}
-                  </Badge>
+                  <Badge variant="accent">Activo</Badge>
                 </button>
               ))}
             </div>

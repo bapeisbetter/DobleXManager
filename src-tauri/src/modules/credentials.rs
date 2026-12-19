@@ -1,85 +1,141 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+use serde::Serialize;
 
 use crate::errors::AppError;
 
-const VAULT_HEADER_DPAPI: &[u8] = b"DXV1D";
-#[cfg(not(windows))]
-const VAULT_HEADER_FALLBACK: &[u8] = b"DXV1F";
-const DPAPI_ENTROPY: &[u8] = b"DobleXManager.Credentials.DPAPI.v1";
+#[cfg(windows)]
+const DPAPI_ENTROPY: &[u8] = b"DobleXManager::DPAPI::v2::SecureVault";
+const VAULT_HEADER_DPAPI: &[u8] = b"DXV2D";
 
-/// Encrypted credential storage mapped by opaque `credential_ref` keys from SQLite.
-/// On Windows, every secret is encrypted with DPAPI (`CryptProtectData`, CurrentUser scope).
-/// Zero plaintext cookies or tokens are ever written to disk, SQLite, logs, or IPC.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultSecurityStatus {
+    pub dpapi_available: bool,
+    pub platform: String,
+    pub stored_entries: usize,
+    pub policy_summary: String,
+}
+
+/// Encrypted credential vault backed strictly by Windows DPAPI (`CryptProtectData` /
+/// `CryptUnprotectData` scoped to the current Windows user).
+///
+/// Security guarantees:
+/// - Zero plaintext secrets in SQLite, logs, exports, or IPC events.
+/// - Zero weak XOR or obfuscation fallbacks on non-Windows platforms: fails closed.
+/// - Plaintext byte buffers are explicitly zeroized before being dropped.
+/// - Does NOT store Roblox passwords or `.ROBLOSECURITY` session cookies; reserved
+///   exclusively for legitimate OAuth 2.0 tokens when configured by the user.
 pub struct CredentialVault {
     vault_dir: PathBuf,
 }
 
 impl CredentialVault {
     pub fn new(vault_dir: PathBuf) -> Result<Self, AppError> {
-        fs::create_dir_all(&vault_dir)?;
+        fs::create_dir_all(&vault_dir).map_err(|err| {
+            AppError::Credential(format!(
+                "No se pudo crear el directorio de bóveda segura: {}",
+                err
+            ))
+        })?;
         Ok(Self { vault_dir })
     }
 
-    fn path_for(&self, credential_ref: &str) -> Result<PathBuf, AppError> {
+    pub fn security_status(&self) -> VaultSecurityStatus {
+        let stored_entries = fs::read_dir(&self.vault_dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| {
+                        e.path()
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .map(|ext| ext.eq_ignore_ascii_case("bin"))
+                            .unwrap_or(false)
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+
+        VaultSecurityStatus {
+            dpapi_available: cfg!(windows),
+            platform: std::env::consts::OS.to_string(),
+            stored_entries,
+            policy_summary: if cfg!(windows) {
+                "Windows DPAPI activo (CryptProtectData por usuario actual, sin fallback XOR)."
+                    .to_string()
+            } else {
+                "DPAPI no disponible en esta plataforma; la bóveda falla de forma segura sin almacenar secretos."
+                    .to_string()
+            },
+        }
+    }
+
+    fn secret_path(&self, credential_ref: &str) -> Result<PathBuf, AppError> {
         let clean = validate_credential_ref(credential_ref)?;
-        Ok(self.vault_dir.join(format!("{}.vault", clean)))
+        Ok(self.vault_dir.join(format!("{}.bin", clean)))
     }
 
     pub fn store_secret(&self, credential_ref: &str, secret: &str) -> Result<(), AppError> {
         if secret.trim().is_empty() {
-            return Err(AppError::Validation(
-                "El secreto a almacenar no puede estar vacío".into(),
-            ));
+            return Err(AppError::Validation("El secreto no puede estar vacío".into()));
         }
+        let path = self.secret_path(credential_ref)?;
+        let mut plain_bytes = secret.as_bytes().to_vec();
+        let protected = protect_bytes(&plain_bytes);
+        plain_bytes.fill(0);
+        let protected = protected?;
 
-        let target = self.path_for(credential_ref)?;
-        let encrypted = protect_bytes(secret.as_bytes())?;
-
-        let tmp = target.with_extension("vault.tmp");
-        fs::write(&tmp, &encrypted)?;
-        if target.exists() {
-            let _ = fs::remove_file(&target);
-        }
-        fs::rename(&tmp, &target)?;
+        let tmp_path = path.with_extension("bin.tmp");
+        fs::write(&tmp_path, &protected).map_err(|err| {
+            let _ = fs::remove_file(&tmp_path);
+            AppError::Credential(format!("No se pudo escribir archivo temporal cifrado: {}", err))
+        })?;
+        fs::rename(&tmp_path, &path).map_err(|err| {
+            let _ = fs::remove_file(&tmp_path);
+            AppError::Credential(format!("No se pudo confirmar archivo cifrado en bóveda: {}", err))
+        })?;
         Ok(())
     }
 
     pub fn load_secret(&self, credential_ref: &str) -> Result<String, AppError> {
-        let target = self.path_for(credential_ref)?;
-        if !target.exists() {
-            return Err(AppError::Credential(
-                "No se encontró la credencial protegida en el almacén local".into(),
-            ));
-        }
-
-        let raw = fs::read(&target)?;
-        let decrypted = unprotect_bytes(&raw)?;
-        String::from_utf8(decrypted)
-            .map_err(|_| AppError::Credential("Credencial corrupta o codificación inválida".into()))
+        let path = self.secret_path(credential_ref)?;
+        let raw = fs::read(&path).map_err(|err| {
+            AppError::Credential(format!(
+                "No se encontró la credencial protegida en bóveda: {}",
+                err
+            ))
+        })?;
+        let mut plain = unprotect_bytes(&raw)?;
+        let text = String::from_utf8(plain.clone()).map_err(|_| {
+            AppError::Credential("La credencial descifrada no contiene UTF-8 válido".into())
+        });
+        plain.fill(0);
+        text
     }
 
     pub fn delete_secret(&self, credential_ref: &str) -> Result<(), AppError> {
-        let target = self.path_for(credential_ref)?;
-        if target.exists() {
-            // Overwrite with zeros before unlinking
-            if let Ok(meta) = fs::metadata(&target) {
-                let len = (meta.len() as usize).min(65_536);
-                let _ = fs::write(&target, vec![0u8; len]);
+        let path = self.secret_path(credential_ref)?;
+        if path.exists() {
+            // Overwrite with zeroes before unlinking to minimize disk residue.
+            if let Ok(meta) = fs::metadata(&path) {
+                let len = (meta.len() as usize).min(64 * 1024);
+                let _ = fs::write(&path, vec![0u8; len]);
             }
-            fs::remove_file(&target)?;
+            fs::remove_file(&path).map_err(|err| {
+                AppError::Credential(format!(
+                    "No se pudo eliminar la credencial de la bóveda: {}",
+                    err
+                ))
+            })?;
         }
         Ok(())
     }
 
     pub fn has_secret(&self, credential_ref: &str) -> bool {
-        self.path_for(credential_ref)
+        self.secret_path(credential_ref)
             .map(|p| p.exists())
             .unwrap_or(false)
-    }
-
-    pub fn vault_dir(&self) -> &Path {
-        &self.vault_dir
     }
 }
 
@@ -96,28 +152,6 @@ pub fn validate_credential_ref(credential_ref: &str) -> Result<&str, AppError> {
         ));
     }
     Ok(trimmed)
-}
-
-/// Normalizes a user-supplied or WebView-extracted `.ROBLOSECURITY` cookie value.
-/// Strips leading `.ROBLOSECURITY=` or surrounding quotes/whitespace without logging the secret.
-pub fn normalize_roblox_cookie(raw: &str) -> Result<String, AppError> {
-    let mut cleaned = raw.trim().trim_matches('"').trim_matches('\'').trim();
-    if let Some(rest) = cleaned.strip_prefix(".ROBLOSECURITY=") {
-        cleaned = rest.trim();
-    } else if let Some(rest) = cleaned.strip_prefix("ROBLOSECURITY=") {
-        cleaned = rest.trim();
-    }
-    // Strip trailing cookie attributes if pasted from Set-Cookie header
-    if let Some((first, _)) = cleaned.split_once(';') {
-        cleaned = first.trim();
-    }
-
-    if cleaned.len() < 40 || cleaned.contains('\n') || cleaned.contains('\r') {
-        return Err(AppError::Validation(
-            "La cookie .ROBLOSECURITY tiene un formato inválido o incompleto".into(),
-        ));
-    }
-    Ok(cleaned.to_string())
 }
 
 #[cfg(windows)]
@@ -219,8 +253,9 @@ fn unprotect_bytes(raw: &[u8]) -> Result<Vec<u8>, AppError> {
     }
 
     let plain = unsafe {
-        let slice = std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize);
+        let slice = std::slice::from_raw_parts_mut(data_out.pbData, data_out.cbData as usize);
         let vec = slice.to_vec();
+        slice.fill(0);
         LocalFree(data_out.pbData as *mut core::ffi::c_void);
         vec
     };
@@ -229,70 +264,57 @@ fn unprotect_bytes(raw: &[u8]) -> Result<Vec<u8>, AppError> {
 }
 
 #[cfg(not(windows))]
-fn protect_bytes(plain: &[u8]) -> Result<Vec<u8>, AppError> {
-    let mut out = Vec::with_capacity(VAULT_HEADER_FALLBACK.len() + plain.len());
-    out.extend_from_slice(VAULT_HEADER_FALLBACK);
-    for (idx, b) in plain.iter().enumerate() {
-        let mask = DPAPI_ENTROPY[idx % DPAPI_ENTROPY.len()];
-        out.push(b ^ mask);
-    }
-    Ok(out)
+fn protect_bytes(_plain: &[u8]) -> Result<Vec<u8>, AppError> {
+    Err(AppError::Credential(
+        "Cifrado seguro no disponible en esta plataforma: DobleXManager requiere Windows DPAPI y no utiliza fallbacks inseguros."
+            .into(),
+    ))
 }
 
 #[cfg(not(windows))]
-fn unprotect_bytes(raw: &[u8]) -> Result<Vec<u8>, AppError> {
-    if raw.starts_with(VAULT_HEADER_DPAPI) {
-        return Err(AppError::Credential(
-            "Las credenciales cifradas con DPAPI solo pueden descifrarse en Windows".into(),
-        ));
-    }
-    let body = raw.strip_prefix(VAULT_HEADER_FALLBACK).ok_or_else(|| {
-        AppError::Credential("Formato de bóveda no reconocido".into())
-    })?;
-    let mut out = Vec::with_capacity(body.len());
-    for (idx, b) in body.iter().enumerate() {
-        let mask = DPAPI_ENTROPY[idx % DPAPI_ENTROPY.len()];
-        out.push(b ^ mask);
-    }
-    Ok(out)
+fn unprotect_bytes(_raw: &[u8]) -> Result<Vec<u8>, AppError> {
+    Err(AppError::Credential(
+        "Descifrado seguro no disponible en esta plataforma: DobleXManager requiere Windows DPAPI."
+            .into(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_roblox_cookie, validate_credential_ref, CredentialVault};
-
-    #[test]
-    fn roundtrip_store_load_delete_secret() {
-        let dir = std::env::temp_dir().join(format!("dx_vault_test_{}", uuid::Uuid::new_v4()));
-        let vault = CredentialVault::new(dir.clone()).expect("vault init");
-        let secret = "_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-TEST";
-
-        vault
-            .store_secret("acc_1001", secret)
-            .expect("store secret");
-        assert!(vault.has_secret("acc_1001"));
-
-        let loaded = vault.load_secret("acc_1001").expect("load secret");
-        assert_eq!(loaded, secret);
-
-        vault.delete_secret("acc_1001").expect("delete secret");
-        assert!(!vault.has_secret("acc_1001"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
+    use super::{validate_credential_ref, CredentialVault};
 
     #[test]
     fn rejects_path_traversal_in_credential_ref() {
         assert!(validate_credential_ref("../evil").is_err());
         assert!(validate_credential_ref("acc/123").is_err());
-        assert!(validate_credential_ref("acc_123-ok").is_ok());
+        assert!(validate_credential_ref("").is_err());
+        assert!(validate_credential_ref("oauth_123-ok").is_ok());
     }
 
     #[test]
-    fn normalizes_roblosecurity_cookie_safely() {
-        let raw = "  .ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE-THIS.--1234567890abcdef1234567890; Path=/; HttpOnly ";
-        let norm = normalize_roblox_cookie(raw).expect("valid cookie");
-        assert!(norm.starts_with("_|WARNING:-DO-NOT-SHARE-THIS."));
-        assert!(!norm.contains("Path=/"));
-        assert!(normalize_roblox_cookie("short").is_err());
+    fn fails_closed_without_dpapi_on_non_windows_and_roundtrips_on_windows() {
+        let dir = std::env::temp_dir().join(format!("dx_vault_test_{}", uuid::Uuid::new_v4()));
+        let vault = CredentialVault::new(dir.clone()).expect("vault init");
+
+        #[cfg(windows)]
+        {
+            let secret = "oauth_test_token_value_1234567890";
+            vault
+                .store_secret("oauth_1001", secret)
+                .expect("store secret");
+            assert!(vault.has_secret("oauth_1001"));
+            let loaded = vault.load_secret("oauth_1001").expect("load secret");
+            assert_eq!(loaded, secret);
+            vault.delete_secret("oauth_1001").expect("delete secret");
+            assert!(!vault.has_secret("oauth_1001"));
+        }
+
+        #[cfg(not(windows))]
+        {
+            assert!(vault.store_secret("oauth_1001", "secret").is_err());
+            assert!(!vault.security_status().dpapi_available);
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
