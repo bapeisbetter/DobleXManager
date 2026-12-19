@@ -101,7 +101,7 @@ pub fn validate_credential_ref(credential_ref: &str) -> Result<&str, AppError> {
 /// Normalizes a user-supplied or WebView-extracted `.ROBLOSECURITY` cookie value.
 /// Strips leading `.ROBLOSECURITY=` or surrounding quotes/whitespace without logging the secret.
 pub fn normalize_roblox_cookie(raw: &str) -> Result<String, AppError> {
-    let mut cleaned = raw.trim().trim_matches('"').trim_matches(''').trim();
+    let mut cleaned = raw.trim().trim_matches('"').trim_matches('\'').trim();
     if let Some(rest) = cleaned.strip_prefix(".ROBLOSECURITY=") {
         cleaned = rest.trim();
     } else if let Some(rest) = cleaned.strip_prefix("ROBLOSECURITY=") {
@@ -112,8 +112,7 @@ pub fn normalize_roblox_cookie(raw: &str) -> Result<String, AppError> {
         cleaned = first.trim();
     }
 
-    if cleaned.len() < 40 || cleaned.contains('
-') || cleaned.contains('') {
+    if cleaned.len() < 40 || cleaned.contains('\n') || cleaned.contains('\r') {
         return Err(AppError::Validation(
             "La cookie .ROBLOSECURITY tiene un formato inválido o incompleto".into(),
         ));
