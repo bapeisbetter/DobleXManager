@@ -26,6 +26,9 @@ pub enum AppError {
     #[error("Error de red con Roblox API: {0}")]
     Network(String),
 
+    #[error("Error de API pública de Roblox: {0}")]
+    RobloxApi(String),
+
     #[error("Error del lanzador de instancias: {0}")]
     Launcher(String),
 
@@ -58,6 +61,7 @@ impl AppError {
             AppError::Credential(_) => "CREDENTIAL_ERROR",
             AppError::Auth(_) => "AUTH_ERROR",
             AppError::Network(_) => "NETWORK_ERROR",
+            AppError::RobloxApi(_) => "ROBLOX_API_ERROR",
             AppError::Launcher(_) => "LAUNCHER_ERROR",
             AppError::Win32(_) => "WIN32_ERROR",
             AppError::StateLock(_) => "STATE_LOCK_ERROR",

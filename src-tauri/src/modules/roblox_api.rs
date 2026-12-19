@@ -126,11 +126,14 @@ impl RobloxApiClient {
     fn get_cached(&self, key: &str) -> Option<Value> {
         let mut guard = self.cache.lock().ok()?;
         let now = Instant::now();
-        if let Some(entry) = guard.entries.get(key) {
-            if entry.expires_at > now {
-                guard.hits = guard.hits.saturating_add(1);
-                return Some(entry.value.clone());
-            }
+        let hit_value = guard
+            .entries
+            .get(key)
+            .filter(|entry| entry.expires_at > now)
+            .map(|entry| entry.value.clone());
+        if let Some(value) = hit_value {
+            guard.hits = guard.hits.saturating_add(1);
+            return Some(value);
         }
         guard.entries.remove(key);
         guard.misses = guard.misses.saturating_add(1);
