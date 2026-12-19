@@ -43,7 +43,7 @@ export interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   activeSection,
   collapsed,
-  appVersion = "0.3.0-beta.1",
+  appVersion = "0.3.0",
   onSelectSection,
   onToggleCollapse,
 }) => {

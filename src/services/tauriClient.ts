@@ -194,7 +194,7 @@ export async function getSystemInfo(): Promise<SystemInfo> {
   if (!isTauriRuntime()) {
     return {
       appName: "Doble X Manager",
-      version: "0.3.0-beta.1",
+      version: "0.3.0",
       os: "web-preview",
       arch: "browser",
       databasePath: "En memoria (modo vista previa)",

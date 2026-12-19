@@ -1,6 +1,6 @@
 [package]
 name = "doble-x-manager"
-version = "0.3.0-beta.1"
+version = "0.3.0"
 description = "Doble X Manager — Desktop manager for Roblox processes, accounts, games, and Windows workspaces"
 authors = ["Doble X"]
 edition = "2021"

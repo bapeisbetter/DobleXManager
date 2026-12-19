@@ -391,7 +391,7 @@ export const SettingsPage: React.FC = () => {
             <div className="dx-meta-list">
               <div className="dx-meta-row">
                 <span>Versión instalada</span>
-                <strong>v{systemInfo?.version ?? "0.3.0-beta.1"}</strong>
+                <strong>v{systemInfo?.version ?? "0.3.0"}</strong>
               </div>
               <div className="dx-meta-row">
                 <span>Sistema operativo / Arquitectura</span>
