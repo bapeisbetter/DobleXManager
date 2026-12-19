@@ -288,7 +288,7 @@ pub fn spawn_roblox_client(
 ) -> Result<u32, AppError> {
     let exe_path = find_roblox_player_exe().ok_or_else(|| {
         AppError::Launcher(
-            "No se encontró RobloxPlayerBeta.exe en %LOCALAPPDATA%\Roblox\Versions. Instala o abre Roblox una vez primero."
+            "No se encontró RobloxPlayerBeta.exe en %LOCALAPPDATA%\\Roblox\\Versions. Instala o abre Roblox una vez primero."
                 .into(),
         )
     })?;
