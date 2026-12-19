@@ -335,10 +335,10 @@ pub fn find_main_hwnd_for_pid(_target_pid: u32) -> Option<isize> {
 #[cfg(windows)]
 pub fn focus_window_by_pid(pid: u32) -> Result<bool, AppError> {
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AttachThreadInput, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
-        IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+        SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
 
     let Some(hwnd_val) = find_main_hwnd_for_pid(pid) else {
