@@ -137,7 +137,7 @@ impl Database {
         span_all_monitors: bool,
         gap: i64,
         margin: i64,
-    ) -> Result<AccountExtendedMeta, BackupRecord, GroupExtendedMeta, PresetRecord, StoredNotification, WorkspaceProfile, AppError> {
+    ) -> Result<WorkspaceProfile, AppError> {
         let conn = self.lock_conn()?;
         repository::insert_workspace_profile(
             &conn,
@@ -252,6 +252,18 @@ impl Database {
     ) -> Result<AccountRecord, AppError> {
         let conn = self.lock_conn()?;
         repository::update_account_metadata(&conn, id, group_id, notes)
+    }
+
+    pub fn update_account(
+        &self,
+        id: &str,
+        display_name: Option<&str>,
+        group_id: Option<&str>,
+        status: Option<&str>,
+        notes: Option<&str>,
+    ) -> Result<AccountRecord, AppError> {
+        let conn = self.lock_conn()?;
+        repository::update_account(&conn, id, display_name, group_id, status, notes)
     }
 
     pub fn update_account_verification(

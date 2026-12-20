@@ -202,22 +202,18 @@ pub async fn delete_account(
             .map(|a| a.username.clone())
             .unwrap_or_else(|| id.clone());
 
-        let deleted = db.delete_account(&id)?;
-        if let Some(ref cr) = cred_ref {
+        let deleted_cred_ref = db.delete_account(&id)?;
+        if let Some(ref cr) = deleted_cred_ref.or(cred_ref) {
             let _ = vault.delete_secret(cr);
         }
 
-        let entry = if deleted {
-            Some(db.record_activity(
-                "info",
-                "accounts",
-                &format!("Perfil @{} eliminado de forma segura.", username),
-            )?)
-        } else {
-            None
-        };
+        let entry = Some(db.record_activity(
+            "info",
+            "accounts",
+            &format!("Perfil @{} eliminado de forma segura.", username),
+        )?);
 
-        Ok::<_, AppError>((deleted, entry))
+        Ok::<_, AppError>((true, entry))
     })
     .await
     .map_err(|err| AppError::Internal(format!("Fallo al eliminar cuenta: {}", err)))??;
@@ -285,7 +281,10 @@ pub async fn bulk_delete_accounts(
                 if let Some(ref cr) = acc.credential_ref {
                     let _ = vault.delete_secret(cr);
                 }
-                if db.delete_account(id)? {
+                if let Ok(deleted_cr) = db.delete_account(id) {
+                    if let Some(ref cr) = deleted_cr {
+                        let _ = vault.delete_secret(cr);
+                    }
                     count += 1;
                 }
             }

@@ -862,6 +862,40 @@ pub fn upsert_authenticated_account(
     }
 }
 
+pub fn update_account(
+    conn: &Connection,
+    id: &str,
+    display_name: Option<&str>,
+    group_id: Option<&str>,
+    status: Option<&str>,
+    notes: Option<&str>,
+) -> Result<AccountRecord, AppError> {
+    let clean_display = clean_optional_text(display_name, 100);
+    let clean_group = group_id.map(str::trim).filter(|g| !g.is_empty());
+    let clean_notes = clean_optional_text(notes, 500);
+    let clean_status = status
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("idle");
+    let now = Utc::now().to_rfc3339();
+
+    let updated = conn.execute(
+        "UPDATE accounts
+         SET display_name = COALESCE(?1, display_name),
+             group_id = ?2,
+             status = ?3,
+             notes = ?4,
+             updated_at = ?5
+         WHERE id = ?6",
+        params![clean_display, clean_group, clean_status, clean_notes, &now, id.trim()],
+    )?;
+    if updated == 0 {
+        return Err(AppError::NotFound("Cuenta no encontrada".into()));
+    }
+    query_account_by_id(conn, id)?
+        .ok_or_else(|| AppError::NotFound("Cuenta no encontrada".into()))
+}
+
 pub fn update_account_metadata(
     conn: &Connection,
     id: &str,
