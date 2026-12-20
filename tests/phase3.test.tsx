@@ -81,4 +81,16 @@ describe("DobleXManager Phase 3 — Modules & OAuth Compliance", () => {
     expect(upd.currentVersion).toBe("0.4.0");
     expect(upd.updateAvailable).toBe(false);
   });
+
+  it("permite agregar un perfil local en 1 clic escribiendo solo @username", async () => {
+    render(<App />);
+    await screen.findByText(/CPU Total Roblox/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accounts/i }));
+    const quickInput = await screen.findByPlaceholderText(/Alta rápida: escribe solo @username/i);
+    fireEvent.change(quickInput, { target: { value: "@QuickPlayer99" } });
+    fireEvent.click(screen.getByRole("button", { name: /Buscar y agregar/i }));
+
+    expect(await screen.findByText(/@QuickPlayer99/i)).toBeInTheDocument();
+  });
 });

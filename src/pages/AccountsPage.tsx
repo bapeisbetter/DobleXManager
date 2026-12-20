@@ -99,6 +99,39 @@ export const AccountsPage: React.FC = () => {
   const [editNotes, setEditNotes] = useState("");
   const [editTags, setEditTags] = useState("");
   const [oauthBusyId, setOAuthBusyId] = useState<string | null>(null);
+  const [quickAddUsername, setQuickAddUsername] = useState("");
+  const [quickAddBusy, setQuickAddBusy] = useState(false);
+
+  const handleQuickAddByUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = quickAddUsername.trim().replace(/^@+/, "");
+    if (!clean) return;
+    setQuickAddBusy(true);
+    try {
+      let resolvedUsername = clean;
+      let resolvedDisplay: string | null = null;
+      let resolvedId: number | null = null;
+      let resolvedAvatar: string | null = null;
+      try {
+        const pub = await lookupPublicUser(clean);
+        resolvedUsername = pub.username || clean;
+        resolvedDisplay = pub.displayName || null;
+        resolvedId = pub.userId || null;
+        resolvedAvatar = pub.avatarUrl || null;
+      } catch {
+        // Fallback to local-only profile if offline
+      }
+      await createAccount({
+        username: resolvedUsername,
+        displayName: resolvedDisplay,
+        robloxUserId: resolvedId,
+        avatarUrl: resolvedAvatar,
+      });
+      setQuickAddUsername("");
+    } finally {
+      setQuickAddBusy(false);
+    }
+  };
 
   const getMeta = (id: string): AccountExtendedMeta =>
     accountMetaMap[id] ?? { accountId: id, ...DEFAULT_META };
@@ -383,7 +416,33 @@ export const AccountsPage: React.FC = () => {
             )}
           </div>
 
-          {duplicateAlerts.length > 0 && (
+          <Card>
+        <CardBody>
+          <form
+            onSubmit={(e) => void handleQuickAddByUsername(e)}
+            style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center" }}
+          >
+            <div style={{ flex: "1 1 260px" }}>
+              <Input
+                placeholder="Alta rápida: escribe solo @username (autocompleta ID y avatar)..."
+                value={quickAddUsername}
+                onChange={(e) => setQuickAddUsername(e.target.value)}
+                disabled={quickAddBusy}
+              />
+            </div>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={quickAddBusy || !quickAddUsername.trim()}
+            >
+              <Plus size={14} /> {quickAddBusy ? "Buscando..." : "Buscar y agregar"}
+            </Button>
+          </form>
+        </CardBody>
+      </Card>
+
+      {duplicateAlerts.length > 0 && (
             <div className="dx-alert-strip dx-alert-strip--warning" style={{ marginTop: 12 }}>
               <AlertTriangle size={16} />
               <span>Posibles perfiles duplicados detectados: {duplicateAlerts.join(", ")}</span>

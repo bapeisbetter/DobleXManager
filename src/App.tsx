@@ -1,5 +1,6 @@
 import React from "react";
 import { MainLayout } from "@/layouts/MainLayout";
+import { NewInstanceQuickTagBanner } from "@/components/NewInstanceQuickTagBanner";
 import { AccountsPage } from "@/pages/AccountsPage";
 import { ActivityPage } from "@/pages/ActivityPage";
 import { DashboardPage } from "@/pages/DashboardPage";
@@ -65,6 +66,7 @@ export const App: React.FC = () => {
     <AppStoreProvider>
       <MainLayout>
         <ActiveSectionView />
+        <NewInstanceQuickTagBanner />
       </MainLayout>
     </AppStoreProvider>
   );
