@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import * as api from "@/services/tauriClient";
 import type {
   AppSelfTelemetry,
+  CloseHistoryEntry,
   CloseProcessResult,
   LauncherEnvironmentStatus,
   MetricsHistoryPoint,
@@ -20,6 +21,7 @@ interface ProcessContextValue {
   selfTelemetry: AppSelfTelemetry | null;
   metricsHistory: MetricsHistoryPoint[];
   scanning: boolean;
+  closeHistory: CloseHistoryEntry[];
   setSnapshotFromExternal: (
     snapshot: ProcessSnapshot,
     telemetry?: AppSelfTelemetry,
@@ -46,6 +48,8 @@ interface ProcessContextValue {
   }) => Promise<void>;
   unsuperviseProcess: (instanceId: string) => Promise<void>;
   focusInstance: (pid: number, startTimeSecs?: number) => Promise<void>;
+  minimizeInstance: (pid: number, startTimeSecs?: number) => Promise<void>;
+  restoreInstance: (pid: number, startTimeSecs?: number) => Promise<void>;
   closeInstance: (
     pid: number,
     startTimeSecs?: number,
@@ -76,6 +80,7 @@ export const ProcessProvider: React.FC<{
   const [selfTelemetry, setSelfTelemetry] = useState<AppSelfTelemetry | null>(null);
   const [metricsHistory, setMetricsHistory] = useState<MetricsHistoryPoint[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [closeHistory, setCloseHistory] = useState<CloseHistoryEntry[]>([]);
   const [docHidden, setDocHidden] = useState(
     typeof document !== "undefined" ? document.visibilityState === "hidden" : false,
   );
@@ -253,9 +258,45 @@ export const ProcessProvider: React.FC<{
     [pushNotification],
   );
 
+  const minimizeInstance = useCallback(
+    async (pid: number, startTimeSecs?: number) => {
+      const ok = await api.minimizeInstance(pid, startTimeSecs);
+      pushNotification(
+        ok ? "info" : "warning",
+        ok ? "Ventana minimizada" : "No se pudo minimizar",
+        `PID ${pid}`,
+      );
+      await refreshSupervisedInstances();
+    },
+    [pushNotification, refreshSupervisedInstances],
+  );
+
+  const restoreInstance = useCallback(
+    async (pid: number, startTimeSecs?: number) => {
+      const ok = await api.restoreInstance(pid, startTimeSecs);
+      pushNotification(
+        ok ? "info" : "warning",
+        ok ? "Ventana restaurada" : "No se pudo restaurar",
+        `PID ${pid}`,
+      );
+      await refreshSupervisedInstances();
+    },
+    [pushNotification, refreshSupervisedInstances],
+  );
+
   const closeInstance = useCallback(
     async (pid: number, startTimeSecs?: number, force = false) => {
       const res = await api.closeInstance(pid, startTimeSecs, force);
+      setCloseHistory((prev) => [
+        {
+          pid: res.pid,
+          method: res.method,
+          closed: res.closed,
+          message: res.message,
+          timestamp: new Date().toISOString(),
+        },
+        ...prev.slice(0, 29),
+      ]);
       pushNotification(
         res.closed ? "success" : "warning",
         res.closed ? `Proceso PID ${pid} cerrado` : `No se cerró PID ${pid}`,
@@ -289,6 +330,7 @@ export const ProcessProvider: React.FC<{
       selfTelemetry,
       metricsHistory,
       scanning,
+      closeHistory,
       setSnapshotFromExternal,
       setTelemetryFromEvent,
       scanProcesses,
@@ -299,6 +341,8 @@ export const ProcessProvider: React.FC<{
       superviseProcess,
       unsuperviseProcess,
       focusInstance,
+      minimizeInstance,
+      restoreInstance,
       closeInstance,
       closeAllInstances,
     }),
@@ -309,6 +353,7 @@ export const ProcessProvider: React.FC<{
       selfTelemetry,
       metricsHistory,
       scanning,
+      closeHistory,
       setSnapshotFromExternal,
       setTelemetryFromEvent,
       scanProcesses,
@@ -319,6 +364,8 @@ export const ProcessProvider: React.FC<{
       superviseProcess,
       unsuperviseProcess,
       focusInstance,
+      minimizeInstance,
+      restoreInstance,
       closeInstance,
       closeAllInstances,
     ],

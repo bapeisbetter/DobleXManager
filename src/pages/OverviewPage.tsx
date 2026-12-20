@@ -1,280 +1,201 @@
 import React, { useMemo, useState } from "react";
 import {
   Activity,
-  AlertTriangle,
   Eye,
-  EyeOff,
-  Focus,
-  LayoutGrid,
+  Maximize2,
+  Minimize2,
+  Power,
   RefreshCw,
+  Search,
   ShieldAlert,
   XCircle,
 } from "lucide-react";
-import {
-  Badge,
-  Button,
-  Card,
-  CardBody,
-  CardHeader,
-  EmptyState,
-  MetricsChart,
-  Modal,
-} from "@/components";
-import { useAppShell, useProcesses, useWorkspace } from "@/hooks/useAppStore";
-import type { SupervisedInstance } from "@/types/backend";
-
-function formatUptime(secs: number): string {
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const s = secs % 60;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
-}
+import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Input } from "@/components";
+import { useProcesses } from "@/stores/ProcessStore";
 
 export const OverviewPage: React.FC = () => {
-  const { searchQuery, setActiveSection } = useAppShell();
   const {
     processSnapshot,
     supervisedInstances,
-    metricsHistory,
+    closeHistory,
     scanning,
     scanProcesses,
-    superviseProcess,
-    unsuperviseProcess,
     focusInstance,
+    minimizeInstance,
+    restoreInstance,
     closeInstance,
     closeAllInstances,
   } = useProcesses();
-  const { applyGridLayout } = useWorkspace();
 
-  const [originFilter, setOriginFilter] = useState<"all" | "supervised" | "detected">("all");
-  const [forceTarget, setForceTarget] = useState<SupervisedInstance | null>(null);
-  const [confirmCloseAll, setConfirmCloseAll] = useState<boolean>(false);
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
 
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+  const instances = useMemo(() => {
+    const q = query.trim().toLowerCase();
     return supervisedInstances.filter((inst) => {
-      if (originFilter === "supervised" && !inst.managed) return false;
-      if (originFilter === "detected" && inst.managed) return false;
+      if (statusFilter === "minimized" && !inst.isMinimized) return false;
+      if (statusFilter === "visible" && (inst.isMinimized || !inst.hasWindow)) return false;
       if (!q) return true;
       return (
         String(inst.pid).includes(q) ||
-        inst.name.toLowerCase().includes(q) ||
         (inst.windowTitle ?? "").toLowerCase().includes(q) ||
         (inst.accountUsername ?? "").toLowerCase().includes(q) ||
         (inst.gameName ?? "").toLowerCase().includes(q)
       );
     });
-  }, [supervisedInstances, originFilter, searchQuery]);
-
-  const cpuSeries = useMemo(
-    () => metricsHistory.map((pt) => ({ label: pt.timestamp, value: pt.totalCpuPercent })),
-    [metricsHistory],
-  );
-  const ramSeries = useMemo(
-    () => metricsHistory.map((pt) => ({ label: pt.timestamp, value: pt.totalMemoryMb })),
-    [metricsHistory],
-  );
+  }, [supervisedInstances, query, statusFilter]);
 
   return (
-    <div className="dx-page-stack">
-      <div className="dx-toolbar">
-        <div className="dx-inline-actions">
-          <Button
-            variant={originFilter === "all" ? "primary" : "secondary"}
-            size="sm"
-            onClick={() => setOriginFilter("all")}
-          >
-            Todos ({supervisedInstances.length})
-          </Button>
-          <Button
-            variant={originFilter === "supervised" ? "primary" : "secondary"}
-            size="sm"
-            onClick={() => setOriginFilter("supervised")}
-          >
-            Supervisados ({supervisedInstances.filter((i) => i.managed).length})
-          </Button>
-          <Button
-            variant={originFilter === "detected" ? "primary" : "secondary"}
-            size="sm"
-            onClick={() => setOriginFilter("detected")}
-          >
-            Detectados ({supervisedInstances.filter((i) => !i.managed).length})
-          </Button>
-        </div>
-
-        <div className="dx-inline-actions">
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={scanning}
-            leftIcon={<RefreshCw size={14} />}
-            onClick={() => void scanProcesses(false)}
-          >
-            Escanear
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            leftIcon={<LayoutGrid size={14} />}
-            onClick={() => void applyGridLayout({ gap: 8, margin: 8 })}
-          >
-            Acomodar Grid
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            disabled={supervisedInstances.length === 0}
-            leftIcon={<XCircle size={14} />}
-            onClick={() => setConfirmCloseAll(true)}
-          >
-            Cerrar todos
-          </Button>
-        </div>
-      </div>
-
-      <div className="dx-two-col">
-        <MetricsChart
-          title="CPU Procesos Roblox"
-          subtitle={`Normalizado (${processSnapshot?.cpuNormalizationCores ?? 1} núcleos)`}
-          unit="%"
-          color="#38BDF8"
-          points={cpuSeries}
-          maxDomain={100}
-        />
-        <MetricsChart
-          title="RAM Procesos Roblox"
-          subtitle={`Último escaneo: ${processSnapshot?.scanDurationMs ?? 0} ms`}
-          unit=" MB"
-          color="#8B35E8"
-          points={ramSeries}
-        />
-      </div>
-
+    <div className="dx-page">
       <Card>
         <CardHeader
-          title="Procesos Roblox Detectados y Supervisados"
-          subtitle="Identidad verificada por PID + startTimeSecs + ruta de ejecutable (protección contra reutilización de PID)"
+          title="Process Manager 2.0"
+          subtitle="Supervisión centralizada (escaneo único) con verificación de identidad PID + tiempo de inicio + ruta."
           action={
-            <Button variant="ghost" size="sm" onClick={() => setActiveSection("open-roblox")}>
-              Lanzar experiencia
-            </Button>
+            <div className="dx-inline-actions">
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={scanning}
+                leftIcon={<RefreshCw size={14} />}
+                onClick={() => scanProcesses(false)}
+              >
+                Escanear ahora
+              </Button>
+              {supervisedInstances.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  leftIcon={<Power size={14} />}
+                  onClick={() => closeAllInstances(false)}
+                >
+                  Cerrar todas ({supervisedInstances.length})
+                </Button>
+              )}
+            </div>
           }
         />
         <CardBody>
-          {filtered.length === 0 ? (
-            <EmptyState
-              icon={<Activity size={26} />}
-              title="No hay procesos de Roblox activos"
-              description="Cuando abras Roblox desde el lanzador oficial o manualmente en Windows, aparecerá aquí con su ventana, CPU, RAM y acciones seguras."
+          <div className="dx-kpi-row">
+            <div className="dx-kpi-tile">
+              <span className="dx-muted-text">Procesos Roblox</span>
+              <strong>{processSnapshot?.totalInstances ?? 0}</strong>
+            </div>
+            <div className="dx-kpi-tile">
+              <span className="dx-muted-text">RAM total Roblox</span>
+              <strong>{(processSnapshot?.totalMemoryMb ?? 0).toFixed(1)} MB</strong>
+            </div>
+            <div className="dx-kpi-tile">
+              <span className="dx-muted-text">CPU total Roblox</span>
+              <strong>{(processSnapshot?.totalCpuPercent ?? 0).toFixed(1)}%</strong>
+            </div>
+            <div className="dx-kpi-tile">
+              <span className="dx-muted-text">Duración último escaneo</span>
+              <strong>{processSnapshot?.scanDurationMs ?? 0} ms</strong>
+            </div>
+          </div>
+
+          <div className="dx-toolbar" style={{ marginTop: 14 }}>
+            <Input
+              placeholder="Filtrar por PID, ventana, cuenta o juego..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              leftIcon={<Search size={14} />}
             />
-          ) : (
+            <select
+              className="dx-select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="all">Todas las ventanas</option>
+              <option value="visible">Solo visibles</option>
+              <option value="minimized">Solo minimizadas</option>
+            </select>
+          </div>
+        </CardBody>
+      </Card>
+
+      {instances.length === 0 ? (
+        <EmptyState
+          icon={<Activity size={28} />}
+          title="No hay procesos de Roblox activos"
+          description="Cuando abras Roblox mediante Open Roblox o de forma manual, aparecerá aquí con controles Win32 seguros."
+        />
+      ) : (
+        <Card>
+          <CardBody>
             <div className="dx-table-wrap">
               <table className="dx-table">
                 <thead>
                   <tr>
-                    <th>PID / Origen</th>
-                    <th>Ventana y Ruta</th>
+                    <th>PID</th>
+                    <th>Ventana / Experiencia</th>
+                    <th>RAM</th>
+                    <th>CPU</th>
                     <th>Estado</th>
-                    <th>CPU / RAM</th>
-                    <th>Uptime</th>
-                    <th>Acciones Seguras</th>
+                    <th>Controles Win32</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((inst) => (
-                    <tr key={inst.instanceId}>
+                  {instances.map((inst) => (
+                    <tr key={`${inst.pid}-${inst.startTimeSecs}`}>
                       <td>
-                        <div className="dx-cell-main">
-                          <strong>PID {inst.pid}</strong>
-                          <Badge variant={inst.managed ? "accent" : "neutral"}>
-                            {inst.origin === "launched"
-                              ? "Lanzado"
-                              : inst.managed
-                                ? "Supervisado"
-                                : "Detectado"}
-                          </Badge>
-                        </div>
-                        <div className="dx-cell-sub">{inst.name}</div>
+                        <code>{inst.pid}</code>
                       </td>
                       <td>
-                        <div className="dx-cell-main">
-                          {inst.windowTitle || (inst.hasWindow ? "Ventana sin título" : "Sin ventana visible")}
-                        </div>
-                        <div className="dx-cell-sub">
-                          {inst.monitorIndex !== null ? `Monitor #${inst.monitorIndex + 1}` : "Monitor N/A"}
-                          {inst.windowRect
-                            ? ` · ${inst.windowRect.right - inst.windowRect.left}×${inst.windowRect.bottom - inst.windowRect.top}`
-                            : ""}
-                          {inst.isMinimized ? " · Minimizada" : ""}
-                        </div>
-                        {inst.exePath && <div className="dx-cell-path">{inst.exePath}</div>}
-                      </td>
-                      <td>
-                        {inst.status === "not_responding" ? (
-                          <Badge variant="danger">
-                            <AlertTriangle size={12} /> No responde
-                          </Badge>
-                        ) : (
-                          <Badge variant="success">En ejecución</Badge>
+                        <strong>{inst.windowTitle || inst.gameName || "RobloxPlayerBeta"}</strong>
+                        {inst.accountUsername && (
+                          <div className="dx-muted-text" style={{ fontSize: 12 }}>
+                            Perfil: @{inst.accountUsername}
+                          </div>
                         )}
                       </td>
+                      <td>{inst.memoryMb.toFixed(1)} MB</td>
+                      <td>{inst.cpuPercent.toFixed(1)}%</td>
                       <td>
-                        <div className="dx-cell-main">{inst.cpuPercent.toFixed(1)}% CPU</div>
-                        <div className="dx-cell-sub">{inst.memoryMb.toFixed(0)} MB RAM</div>
+                        <Badge variant={inst.isMinimized ? "warning" : "success"} dot>
+                          {inst.isMinimized ? "Minimizada" : inst.hasWindow ? "Activa" : "Sin ventana"}
+                        </Badge>
                       </td>
-                      <td>{formatUptime(inst.runTimeSecs)}</td>
                       <td>
                         <div className="dx-inline-actions">
-                          {inst.managed ? (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="Dejar de supervisar"
-                              leftIcon={<EyeOff size={13} />}
-                              onClick={() => void unsuperviseProcess(inst.instanceId)}
-                            >
-                              Soltar
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="Marcar como supervisado"
-                              leftIcon={<Eye size={13} />}
-                              onClick={() =>
-                                void superviseProcess({
-                                  pid: inst.pid,
-                                  startTimeSecs: inst.startTimeSecs,
-                                })
-                              }
-                            >
-                              Supervisar
-                            </Button>
-                          )}
                           <Button
-                            variant="secondary"
                             size="sm"
-                            disabled={!inst.hasWindow}
-                            leftIcon={<Focus size={13} />}
-                            onClick={() => void focusInstance(inst.pid, inst.startTimeSecs)}
+                            variant="secondary"
+                            leftIcon={<Eye size={13} />}
+                            onClick={() => focusInstance(inst.pid, inst.startTimeSecs)}
                           >
                             Enfocar
                           </Button>
                           <Button
-                            variant="secondary"
                             size="sm"
-                            onClick={() => void closeInstance(inst.pid, inst.startTimeSecs, false)}
+                            variant="ghost"
+                            leftIcon={<Minimize2 size={13} />}
+                            onClick={() => minimizeInstance(inst.pid, inst.startTimeSecs)}
+                          >
+                            Minimizar
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            leftIcon={<Maximize2 size={13} />}
+                            onClick={() => restoreInstance(inst.pid, inst.startTimeSecs)}
+                          >
+                            Restaurar
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            leftIcon={<XCircle size={13} />}
+                            onClick={() => closeInstance(inst.pid, inst.startTimeSecs, false)}
                           >
                             Cerrar
                           </Button>
                           <Button
-                            variant="danger"
                             size="sm"
-                            title="Requiere confirmación explícita"
+                            variant="danger"
                             leftIcon={<ShieldAlert size={13} />}
-                            onClick={() => setForceTarget(inst)}
+                            onClick={() => closeInstance(inst.pid, inst.startTimeSecs, true)}
                           >
                             Forzar
                           </Button>
@@ -285,75 +206,33 @@ export const OverviewPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
-          )}
-        </CardBody>
-      </Card>
+          </CardBody>
+        </Card>
+      )}
 
-      <Modal
-        open={forceTarget !== null}
-        title="Confirmar cierre forzado de proceso"
-        onClose={() => setForceTarget(null)}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setForceTarget(null)}>
-              Cancelar
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                if (forceTarget) {
-                  void closeInstance(forceTarget.pid, forceTarget.startTimeSecs, true);
-                  setForceTarget(null);
-                }
-              }}
-            >
-              Terminar proceso (Forzar)
-            </Button>
-          </>
-        }
-      >
-        <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13.5 }}>
-          Se enviará primero cierre ordenado (<code>WM_CLOSE</code>) y, si no responde, se terminará
-          forzosamente el proceso <strong>PID {forceTarget?.pid}</strong> ({forceTarget?.name})
-          verificando previamente su identidad. ¿Deseas continuar?
-        </p>
-      </Modal>
-
-      <Modal
-        open={confirmCloseAll}
-        title="Cerrar todos los procesos de Roblox"
-        onClose={() => setConfirmCloseAll(false)}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirmCloseAll(false)}>
-              Cancelar
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                void closeAllInstances(false);
-                setConfirmCloseAll(false);
-              }}
-            >
-              Cierre ordenado (WM_CLOSE)
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                void closeAllInstances(true);
-                setConfirmCloseAll(false);
-              }}
-            >
-              Forzar cierre de todos
-            </Button>
-          </>
-        }
-      >
-        <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: 13.5 }}>
-          Hay <strong>{supervisedInstances.length}</strong> proceso(s) detectados. Se recomienda
-          intentar primero el cierre ordenado.
-        </p>
-      </Modal>
+      {closeHistory.length > 0 && (
+        <Card>
+          <CardHeader
+            title="Historial de cierres de esta sesión"
+            subtitle="Registro verificado de cierres ordenados y forzados."
+          />
+          <CardBody>
+            <div className="dx-details-list">
+              {closeHistory.map((item, idx) => (
+                <div key={`${item.pid}-${idx}`} className="dx-inline-actions">
+                  <Badge variant={item.closed ? "success" : "warning"}>{item.method}</Badge>
+                  <span>
+                    PID <code>{item.pid}</code> — {item.message}
+                  </span>
+                  <span className="dx-muted-text" style={{ marginLeft: "auto", fontSize: 12 }}>
+                    {new Date(item.timestamp).toLocaleTimeString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </CardBody>
+        </Card>
+      )}
     </div>
   );
 };

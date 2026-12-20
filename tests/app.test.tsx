@@ -27,13 +27,13 @@ describe("Doble X Manager — Navegación y Shell v0.3.0-beta.1", () => {
     expect(await screen.findByText(/Controles de Polling Adaptativo/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Processes/i }));
-    expect(await screen.findByText(/Procesos Roblox Detectados y Supervisados/i)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: /Process Manager 2\.0/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Logs/i }));
     expect(await screen.findByText(/Registro de Actividad Persistente/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Settings/i }));
     expect(await screen.findByRole("tab", { name: /Seguridad/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Almacenamiento/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Storage/i })).toBeInTheDocument();
   });
 });

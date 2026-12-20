@@ -13,6 +13,7 @@ use tauri::Manager;
 use database::Database;
 use modules::credentials::CredentialVault;
 use modules::launcher::InstanceManager;
+use modules::oauth::OAuthService;
 use modules::logging::init_logging;
 use modules::process_monitor::ProcessMonitor;
 use modules::roblox_api::RobloxApiClient;
@@ -22,6 +23,7 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub vault: Arc<CredentialVault>,
     pub roblox_api: Arc<RobloxApiClient>,
+    pub oauth: Arc<OAuthService>,
     pub process_monitor: Arc<ProcessMonitor>,
     pub instance_manager: Arc<InstanceManager>,
     pub started_at: String,
@@ -219,6 +221,30 @@ pub fn run() {
             commands::instances::list_workspace_profiles,
             commands::instances::create_workspace_profile,
             commands::instances::delete_workspace_profile,
+            commands::instances::minimize_instance,
+            commands::instances::restore_instance,
+            commands::oauth::get_oauth_config_status,
+            commands::oauth::start_roblox_oauth_link,
+            commands::oauth::refresh_account_oauth,
+            commands::oauth::revoke_account_oauth,
+            commands::tools::list_account_extended_meta,
+            commands::tools::update_account_extended_meta,
+            commands::tools::list_group_extended_meta,
+            commands::tools::update_group_extended,
+            commands::tools::delete_group_with_reassignment,
+            commands::tools::list_presets,
+            commands::tools::create_preset,
+            commands::tools::update_preset,
+            commands::tools::delete_preset,
+            commands::tools::list_stored_notifications,
+            commands::tools::mark_notification_read,
+            commands::tools::mark_all_notifications_read,
+            commands::tools::delete_stored_notification,
+            commands::tools::clear_stored_notifications,
+            commands::tools::list_backups,
+            commands::tools::validate_database_backup,
+            commands::tools::run_system_diagnostics,
+            commands::tools::check_for_updates,
             commands::instances::confirm_app_close,
         ])
         .run(tauri::generate_context!());

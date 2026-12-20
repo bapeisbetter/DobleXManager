@@ -1,7 +1,7 @@
 {
   "name": "doble-x-manager",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Doble X Manager — Suite profesional de escritorio para supervisar y organizar Roblox y ventanas en Windows",
   "type": "module",
   "scripts": {

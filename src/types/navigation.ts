@@ -1,16 +1,22 @@
 export type NavSectionId =
   | "dashboard"
+  | "accounts"
   | "overview"
   | "open-roblox"
-  | "accounts"
-  | "workspace"
-  | "performance"
+  | "groups"
   | "games"
   | "private-servers"
+  | "workspace"
+  | "presets"
+  | "performance"
+  | "diagnostics"
+  | "activity"
+  | "notifications"
   | "logs"
+  | "updates"
   | "settings";
 
-export type NavGroupId = "core" | "management" | "tools" | "system";
+export type NavGroupId = "main" | "management" | "system" | "application";
 
 export interface NavItemConfig {
   id: NavSectionId;

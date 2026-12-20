@@ -14,9 +14,9 @@ describe("Doble X Manager — Módulos v0.3.0-beta.1 y Polling Único", () => {
     await screen.findByText(/CPU Total Roblox/i);
 
     fireEvent.click(screen.getByRole("button", { name: /^Accounts/i }));
-    expect(await screen.findByText(/Modo de perfiles seguro/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Account Center & Autorización Oficial Roblox OAuth 2\.0/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Agregar perfil/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Nuevo perfil/i }));
     const userInput = screen.getByPlaceholderText(/Ej\. Builderman/i);
     fireEvent.change(userInput, { target: { value: "TesterDX" } });
     fireEvent.click(screen.getByRole("button", { name: /Guardar perfil/i }));
@@ -29,14 +29,13 @@ describe("Doble X Manager — Módulos v0.3.0-beta.1 y Polling Único", () => {
     await screen.findByText(/CPU Total Roblox/i);
 
     fireEvent.click(screen.getByRole("button", { name: /^Games/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Agregar por Place ID/i }));
     fireEvent.change(screen.getByPlaceholderText(/2753915549/i), {
       target: { value: "2753915549" },
     });
-    fireEvent.change(screen.getByPlaceholderText(/Nombre de la experiencia/i), {
+    fireEvent.change(screen.getByPlaceholderText(/Nombre \(opcional/i), {
       target: { value: "Blox Fruits" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /^Guardar$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Agregar experiencia/i }));
     expect(await screen.findByText(/Blox Fruits/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Workspace/i }));

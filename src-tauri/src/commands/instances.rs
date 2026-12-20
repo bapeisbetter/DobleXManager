@@ -378,6 +378,7 @@ pub async fn list_workspace_profiles(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
+#[tauri::command]
 pub async fn create_workspace_profile(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -466,4 +467,42 @@ pub async fn confirm_app_close(
         app.exit(0);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn minimize_instance(
+    state: State<'_, AppState>,
+    pid: u32,
+    start_time_secs: Option<u64>,
+) -> Result<bool, AppError> {
+    if let Some(expected_start) = start_time_secs {
+        if !state.process_monitor.verify_process_identity(pid, expected_start) {
+            return Err(AppError::Validation(format!(
+                "El PID {} ya no coincide con el proceso original (protección anti-reutilización).",
+                pid
+            )));
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::modules::win32::minimize_process_window(pid))
+        .await
+        .map_err(|e| AppError::Internal(format!("Error al minimizar ventana: {}", e)))?
+}
+
+#[tauri::command]
+pub async fn restore_instance(
+    state: State<'_, AppState>,
+    pid: u32,
+    start_time_secs: Option<u64>,
+) -> Result<bool, AppError> {
+    if let Some(expected_start) = start_time_secs {
+        if !state.process_monitor.verify_process_identity(pid, expected_start) {
+            return Err(AppError::Validation(format!(
+                "El PID {} ya no coincide con el proceso original (protección anti-reutilización).",
+                pid
+            )));
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::modules::win32::restore_process_window(pid))
+        .await
+        .map_err(|e| AppError::Internal(format!("Error al restaurar ventana: {}", e)))?
 }

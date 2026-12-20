@@ -1,18 +1,28 @@
-# Reporte de Verificación y Pruebas — Doble X Manager (`v0.3.0-beta.1`)
+# TEST REPORT — DobleXManager Phase 3 (`v0.4.0`)
 
 Fecha de ejecución: 2026-12-19
 
-## 1. Pruebas Ejecutadas y Aprobadas en el Entorno Actual
+## 1. Resumen de verificaciones ejecutadas
 
-| Suite / Verificación | Comando / Método | Resultado | Detalle |
-|---|---|---|---|
-| TypeScript App (`tsconfig.json`) | `npm run typecheck` (`tsc --noEmit`) | **APROBADO (0 errores)** | Todos los tipos sincronizados con los 51 comandos IPC y structs camelCase de Rust |
-| TypeScript Node (`tsconfig.node.json`) | `npx tsc -p tsconfig.node.json --noEmit` | **APROBADO (0 errores)** | Configuración Vite y scripts verificados |
-| Pruebas Unitarias y de Integración Frontend | `npm run test` (`vitest run`) | **APROBADO (4/4 archivos, 10/10 tests)** | Incluye verificación de navegación, ausencia de Macros/Anti-AFK, CRUD seguro de cuentas/juegos/workspaces, 8 categorías de Settings, restauración por defecto y **prueba de escaneo único (sin duplicación)** |
-| Build de Producción Frontend | `npm run build` (`tsc --noEmit && vite build`) | **APROBADO** | Bundle generado en 2.27s (`dist/assets/index-*.js` 269.90 kB, 78.15 kB gzip; CSS 31.33 kB) |
-| Migraciones SQLite v1 -> v3 y Respaldo `VACUUM INTO` | Prueba viva con `python3 sqlite3` ejecutando el SQL exacto de `migrations.rs` | **APROBADO** | 8 tablas creadas (`account_groups`, `accounts`, `activity_logs`, `app_preferences`, `games`, `private_servers`, `schema_migrations`, `workspace_profiles`), respaldo `VACUUM INTO` validado con paridad exacta de tablas |
-| Auditoría Estática de Backend Rust | Script de análisis AST/regex sobre los 22 archivos `.rs` | **APROBADO** | 51/51 comandos `#[tauri::command]` registrados exactamente en `tauri::generate_handler![]`, 0 `.unwrap()`/`.expect()` en código de runtime, 0 imports rotos de `crate::`, 0 referencias a `.ROBLOSECURITY` / `MultiInstanceGuard` / `xor_obfuscate` |
+| Verificación | Comando / Método | Resultado | Detalle |
+| :--- | :--- | :--- | :--- |
+| **TypeScript App** | `npm run typecheck` (`tsc --noEmit`) | **PASS (0 errores)** | Todo `src/` y `tests/` validados en modo estricto. |
+| **TypeScript Node/Vite** | `npx tsc -p tsconfig.node.json --noEmit` | **PASS (0 errores)** | Configuración de build validada. |
+| **Pruebas unitarias e integración Frontend** | `npm run test` (`vitest run`) | **PASS (15/15, 5 archivos)** | `phase3.test.tsx` (5/5), `components.test.tsx` (4/4), `modules.test.tsx` (3/3), `app.test.tsx` (2/2), `pages.test.tsx` (1/1). Duración: 8.49s. |
+| **Build de producción Frontend** | `npm run build` (`vite build`) | **PASS** | 1630 módulos transformados (`dist/assets/index-*.js` 311.81 kB / gzip 88.82 kB; CSS 35.41 kB / gzip 6.14 kB) en 2.46s. |
+| **Migración SQLite v1→v4 + `VACUUM INTO`** | Prueba viva en Python `sqlite3` ejecutando el SQL exacto de `migrations.rs` | **PASS** | 11 tablas creadas, 24 preferencias por defecto, `PRAGMA integrity_check = ok`, respaldo `VACUUM INTO` verificado. |
+| **Auditoría estática Rust & paridad IPC** | Script de inspección de `src-tauri/src/` y `src/services/tauriClient.ts` | **PASS** | 75/75 comandos `#[tauri::command]` registrados en `lib.rs`; 0 `.unwrap()`/`.expect()` en código runtime. |
 
-## 2. Limitaciones Transparentes del Entorno
+## 2. Cobertura de la suite `tests/phase3.test.tsx`
 
-- **Compilación nativa de Rust / Windows (`cargo test` / `cargo check` / `tauri build`):** El entorno Linux actual donde se ejecutó esta auditoría **no tiene instalados `rustc` ni `cargo`**, ni las librerías nativas de Windows (Win32/DPAPI). Por lo tanto, la compilación nativa de Rust no fue ejecutada localmente aquí y debe ejecutarse en Windows 10/11 o mediante el workflow de GitHub Actions `.github/workflows/build-windows.yml` (`windows-latest`).
+1. Renderizado completo de los nuevos módulos: `Groups`, `Presets`, `Diagnostics`, `Activity`, `Notifications`, `Updates` y `Settings 2.0`.
+2. Flujo de `Account Center`: vistas Card/Table, creación de perfiles con etiquetas/favoritos, modal de detalles y respeto del estado honesto `local_only`.
+3. Flujo de `GroupsPage`: creación de grupo personalizado y borrado seguro sin pérdida de perfiles.
+4. Flujo de `OpenRobloxPage`: selector de perfil mostrando estado real OAuth y aviso transparente de sesión de Roblox Player.
+5. Flujo de `DiagnosticsPage` y `PresetsPage`: generación de respaldo consistente `VACUUM INTO`, diagnóstico sanitizado y creación de preset.
+
+## 3. Alcance y límites del entorno de validación
+
+- Este entorno de desarrollo opera en **Linux sin `rustc`/`cargo` ni SDK de Windows (Win32/DPAPI/WiX)** instalado.
+- Por honestidad técnica, **no se ejecutó `cargo test` ni `npm run tauri build` nativo en Windows dentro de esta VM**.
+- La compilación nativa Rust + prueba RFC 7636 PKCE (`cargo test`) + empaquetado MSI/NSIS de Windows deben ejecutarse en **Windows** o mediante el workflow de **GitHub Actions CI** al hacer `git push` a `https://github.com/bapeisbetter/DobleXManager`.

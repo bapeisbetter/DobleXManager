@@ -718,3 +718,45 @@ mod tests {
         assert_eq!(rects[0].top, 20);
     }
 }
+
+/// Minimizes the main window of a Roblox process safely via Win32 `ShowWindow`.
+pub fn minimize_process_window(pid: u32) -> Result<bool, AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_MINIMIZE};
+        let wins = list_process_windows(&[pid]);
+        if let Some(win) = wins.first() {
+            unsafe {
+                ShowWindow(win.hwnd as _, SW_MINIMIZE);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+        Ok(false)
+    }
+}
+
+/// Restores a minimized window of a Roblox process safely via Win32 `ShowWindow`.
+pub fn restore_process_window(pid: u32) -> Result<bool, AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_RESTORE};
+        let wins = list_process_windows(&[pid]);
+        if let Some(win) = wins.first() {
+            unsafe {
+                ShowWindow(win.hwnd as _, SW_RESTORE);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+        Ok(false)
+    }
+}

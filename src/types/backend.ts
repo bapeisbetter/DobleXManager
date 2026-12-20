@@ -290,3 +290,118 @@ export interface NotificationItem {
   message?: string;
   createdAt: number;
 }
+
+export type OAuthAuthState =
+  | "local_only"
+  | "authorization_pending"
+  | "authorized"
+  | "expired"
+  | "revoked"
+  | "authorization_error"
+  | "disconnected";
+
+export interface OAuthConfigStatus {
+  configured: boolean;
+  clientIdPreview: string | null;
+  redirectUri: string;
+  scopes: string;
+  dpapiAvailable: boolean;
+  missingRequirements: string[];
+  notice: string;
+}
+
+export interface OAuthLinkResult {
+  accountId: string;
+  oauthState: OAuthAuthState | string;
+  subject: string | null;
+  username: string | null;
+  displayName: string | null;
+  profileUrl: string | null;
+  avatarUrl: string | null;
+  accountCreatedAt: string | null;
+  scopes: string | null;
+  expiresAt: string | null;
+  message: string;
+}
+
+export interface AccountExtendedMeta {
+  accountId: string;
+  profileUrl: string | null;
+  tags: string[];
+  isFavorite: boolean;
+  oauthState: OAuthAuthState | string;
+  oauthScopes: string | null;
+  oauthExpiresAt: string | null;
+  oauthSubject: string | null;
+  accountCreatedAt: string | null;
+  oauthLastError: string | null;
+}
+
+export interface GroupExtendedMeta {
+  groupId: string;
+  description: string | null;
+  icon: string;
+}
+
+export interface PresetRecord {
+  id: string;
+  name: string;
+  description: string | null;
+  payloadJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredNotification {
+  id: string;
+  category: string;
+  level: "info" | "success" | "warning" | "error" | string;
+  title: string;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface BackupRecord {
+  id: string;
+  filePath: string;
+  sizeBytes: number;
+  status: string;
+  schemaVersion: number;
+  createdAt: string;
+}
+
+export interface DiagnosticCheck {
+  id: string;
+  name: string;
+  status: "ok" | "warn" | "error" | string;
+  detail: string;
+}
+
+export interface DiagnosticReport {
+  generatedAt: string;
+  appVersion: string;
+  os: string;
+  arch: string;
+  schemaVersion: number;
+  checks: DiagnosticCheck[];
+  recentErrorCount: number;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  changelog: string | null;
+  checkedAt: string;
+  statusMessage: string;
+}
+
+export interface CloseHistoryEntry {
+  pid: number;
+  method: string;
+  closed: boolean;
+  message: string;
+  timestamp: string;
+}

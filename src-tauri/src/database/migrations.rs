@@ -2,15 +2,8 @@ use rusqlite::{params, Connection};
 
 use crate::errors::AppError;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+pub const CURRENT_SCHEMA_VERSION: i32 = 4;
 
-/// Foundational SQLite schema (v1 -> v2 -> v3).
-///
-/// Security architecture:
-/// - `accounts` stores ONLY non-sensitive metadata (`username`, `display_name`, `roblox_user_id`,
-///   `group_id`, `status`, `notes`) and an optional opaque `credential_ref` reserved strictly
-///   for legitimate OAuth 2.0 tokens stored via Windows DPAPI.
-/// - Zero plaintext passwords, session tokens, or `.ROBLOSECURITY` cookies are ever stored.
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -99,25 +92,70 @@ CREATE TABLE IF NOT EXISTS workspace_profiles (
 CREATE INDEX IF NOT EXISTS idx_activity_logs_category ON activity_logs(category);
 "#;
 
+const MIGRATION_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS presets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    level TEXT NOT NULL CHECK (level IN ('info', 'success', 'warning', 'error')),
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_read_created
+    ON notifications(is_read, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS backup_history (
+    id TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    schema_version INTEGER NOT NULL DEFAULT 4,
+    created_at TEXT NOT NULL
+);
+"#;
+
 pub const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
-    ("process_poll_interval_ms", "5000"),
-    ("idle_poll_interval_ms", "15000"),
-    ("pause_monitor_when_minimized", "true"),
-    ("metrics_history_limit", "60"),
-    ("log_retention_limit", "250"),
-    ("confirm_on_close", "true"),
+    ("theme", "dark"),
+    ("density", "comfortable"),
+    ("language", "es"),
+    ("accent_color", "#8B35E8"),
+    ("animations_enabled", "true"),
+    ("start_with_windows", "false"),
+    ("minimize_to_tray", "false"),
     ("auto_scan_processes", "true"),
+    ("process_poll_interval_ms", "3000"),
+    ("process_idle_interval_ms", "12000"),
+    ("idle_poll_interval_ms", "12000"),
+    ("pause_when_minimized", "true"),
+    ("pause_monitor_when_minimized", "true"),
+    ("metrics_history_limit", "120"),
+    ("confirm_on_close", "true"),
     ("notifications_enabled", "true"),
-    ("notify_process_events", "true"),
-    ("notify_errors", "true"),
-    ("compact_mode", "false"),
-    ("reduced_motion", "false"),
-    ("check_updates_reminder", "true"),
+    ("notify_process_changes", "true"),
+    ("muted_notification_categories", ""),
+    ("log_retention_days", "30"),
+    ("log_retention_limit", "300"),
+    ("update_channel", "stable"),
+    ("oauth_client_id", ""),
+    ("oauth_redirect_port", "38451"),
+    ("oauth_scopes", "openid profile"),
 ];
 
 fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, AppError> {
     let pragma = match table {
         "accounts" => "PRAGMA table_info(accounts)",
+        "account_groups" => "PRAGMA table_info(account_groups)",
         "games" => "PRAGMA table_info(games)",
         _ => return Ok(false),
     };
@@ -197,7 +235,51 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
         )?;
     }
 
-    // Ensure all default preferences exist without overwriting user-configured values.
+    let v4_applied: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 4)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+
+    if !v4_applied {
+        tx.execute_batch(MIGRATION_V4_SQL)?;
+
+        let account_cols = [
+            ("profile_url", "TEXT"),
+            ("tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("is_favorite", "INTEGER NOT NULL DEFAULT 0"),
+            ("oauth_state", "TEXT NOT NULL DEFAULT 'local_only'"),
+            ("oauth_scopes", "TEXT"),
+            ("oauth_expires_at", "TEXT"),
+            ("oauth_subject", "TEXT"),
+            ("account_created_at", "TEXT"),
+            ("oauth_last_error", "TEXT"),
+        ];
+        for (col, col_def) in account_cols {
+            if !has_column(&tx, "accounts", col)? {
+                let stmt = format!("ALTER TABLE accounts ADD COLUMN {} {}", col, col_def);
+                tx.execute(&stmt, [])?;
+            }
+        }
+
+        if !has_column(&tx, "account_groups", "description")? {
+            tx.execute("ALTER TABLE account_groups ADD COLUMN description TEXT", [])?;
+        }
+        if !has_column(&tx, "account_groups", "icon")? {
+            tx.execute(
+                "ALTER TABLE account_groups ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder'",
+                [],
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+            params![&now],
+        )?;
+    }
+
     for (key, value) in DEFAULT_PREFERENCES {
         tx.execute(
             "INSERT OR IGNORE INTO app_preferences (key, value, updated_at) VALUES (?1, ?2, ?3)",

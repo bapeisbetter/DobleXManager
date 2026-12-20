@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
+  ExternalLink,
+  Eye,
   Gamepad2,
   Play,
   Plus,
@@ -8,305 +10,387 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import {
-  Badge,
-  Button,
-  Card,
-  CardBody,
-  CardHeader,
-  EmptyState,
-  Input,
-  Modal,
-} from "@/components";
-import { useAppShell, useGames, useProcesses } from "@/hooks/useAppStore";
-import type { PublicServerInfo, RobloxGameInfo } from "@/types/backend";
+import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Input, Modal } from "@/components";
+import { useGames } from "@/stores/GamesStore";
+import { useProcesses } from "@/stores/ProcessStore";
+import type { GameRecord, PublicServerInfo } from "@/types/backend";
 
 export const GamesPage: React.FC = () => {
-  const { searchQuery } = useAppShell();
   const {
     games,
-    searchGames,
-    listPublicServers,
+    privateServers,
     createGame,
     toggleFavorite,
     deleteGame,
-    clearApiCache,
+    lookupGame,
+    listPublicServers,
+    createPrivateServer,
+    deletePrivateServer,
   } = useGames();
   const { launchExperience } = useProcesses();
 
+  const [tab, setTab] = useState<"catalog" | "private">("catalog");
+  const [search, setSearch] = useState("");
   const [onlyFavorites, setOnlyFavorites] = useState(false);
-  const [showAdd, setShowAdd] = useState(false);
-  const [placeIdInput, setPlaceIdInput] = useState("");
-  const [nameInput, setNameInput] = useState("");
 
-  const [apiQuery, setApiQuery] = useState("");
-  const [apiResults, setApiResults] = useState<RobloxGameInfo[]>([]);
-  const [searchingApi, setSearchingApi] = useState(false);
+  const [placeId, setPlaceId] = useState("");
+  const [gameName, setGameName] = useState("");
+  const [lookingUp, setLookingUp] = useState(false);
 
-  const [serversModalGame, setServersModalGame] = useState<{ placeId: number; name: string } | null>(null);
+  const [detailGame, setDetailGame] = useState<GameRecord | null>(null);
   const [publicServers, setPublicServers] = useState<PublicServerInfo[]>([]);
   const [loadingServers, setLoadingServers] = useState(false);
 
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+  const [psGameId, setPsGameId] = useState("");
+  const [psName, setPsName] = useState("");
+  const [psRef, setPsRef] = useState("");
+
+  const filteredGames = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return games.filter((g) => {
       if (onlyFavorites && !g.isFavorite) return false;
       if (!q) return true;
       return g.name.toLowerCase().includes(q) || String(g.placeId).includes(q);
     });
-  }, [games, onlyFavorites, searchQuery]);
+  }, [games, search, onlyFavorites]);
 
   const handleAddGame = async (e: React.FormEvent) => {
     e.preventDefault();
-    const pid = Number(placeIdInput.trim());
-    if (!Number.isFinite(pid) || pid <= 0) return;
+    const pid = Number(placeId);
+    if (!pid || pid <= 0) return;
+    let resolvedName = gameName.trim();
+    let universeId: number | null = null;
+    let thumbnailUrl: string | null = null;
+
+    if (!resolvedName) {
+      setLookingUp(true);
+      try {
+        const info = await lookupGame(pid);
+        resolvedName = info.name;
+        universeId = info.universeId;
+        thumbnailUrl = info.thumbnailUrl;
+      } catch {
+        resolvedName = `Place ${pid}`;
+      } finally {
+        setLookingUp(false);
+      }
+    }
+
     await createGame({
       placeId: pid,
-      name: nameInput.trim() || undefined,
+      universeId,
+      name: resolvedName,
+      thumbnailUrl,
     });
-    setPlaceIdInput("");
-    setNameInput("");
-    setShowAdd(false);
+    setPlaceId("");
+    setGameName("");
   };
 
-  const handleSearchApi = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!apiQuery.trim()) return;
-    setSearchingApi(true);
-    try {
-      const results = await searchGames(apiQuery.trim());
-      setApiResults(results);
-    } finally {
-      setSearchingApi(false);
-    }
-  };
-
-  const openServersModal = async (placeId: number, name: string) => {
-    setServersModalGame({ placeId, name });
+  const openDetails = async (game: GameRecord) => {
+    setDetailGame(game);
+    setPublicServers([]);
     setLoadingServers(true);
     try {
-      const list = await listPublicServers(placeId, 25);
+      const list = await listPublicServers(game.placeId, 10);
       setPublicServers(list);
+    } catch {
+      setPublicServers([]);
     } finally {
       setLoadingServers(false);
     }
   };
 
+  const handleAddPrivateServer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!psGameId || !psName.trim() || !psRef.trim()) return;
+    await createPrivateServer({
+      gameId: psGameId,
+      name: psName.trim(),
+      accessCodeRef: psRef.trim(),
+    });
+    setPsName("");
+    setPsRef("");
+  };
+
   return (
-    <div className="dx-page-stack">
-      <div className="dx-toolbar">
-        <div className="dx-inline-actions">
-          <Button
-            variant={!onlyFavorites ? "primary" : "secondary"}
-            size="sm"
-            onClick={() => setOnlyFavorites(false)}
-          >
-            Todos ({games.length})
-          </Button>
-          <Button
-            variant={onlyFavorites ? "primary" : "secondary"}
-            size="sm"
-            leftIcon={<Star size={13} />}
-            onClick={() => setOnlyFavorites(true)}
-          >
-            Favoritos ({games.filter((g) => g.isFavorite).length})
-          </Button>
-        </div>
-
-        <div className="dx-inline-actions">
-          <Button variant="ghost" size="sm" onClick={() => void clearApiCache()}>
-            Limpiar caché API
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            leftIcon={<Plus size={14} />}
-            onClick={() => setShowAdd(true)}
-          >
-            Agregar por Place ID
-          </Button>
-        </div>
-      </div>
-
+    <div className="dx-page">
       <Card>
         <CardHeader
-          title="Buscador Oficial de Experiencias (API Pública)"
-          subtitle="Con caché TTL en memoria y reintentos controlados ante 429/5xx"
+          title="Game Center"
+          subtitle="Catálogo de experiencias, favoritos, servidores públicos y servidores privados."
+          action={
+            <div className="dx-inline-actions">
+              <Button
+                size="sm"
+                variant={tab === "catalog" ? "primary" : "secondary"}
+                leftIcon={<Gamepad2 size={14} />}
+                onClick={() => setTab("catalog")}
+              >
+                Catálogo ({games.length})
+              </Button>
+              <Button
+                size="sm"
+                variant={tab === "private" ? "primary" : "secondary"}
+                leftIcon={<Server size={14} />}
+                onClick={() => setTab("private")}
+              >
+                Servidores Privados ({privateServers.length})
+              </Button>
+            </div>
+          }
         />
         <CardBody>
-          <form className="dx-inline-field" onSubmit={(e) => void handleSearchApi(e)}>
-            <Input
-              placeholder="Buscar experiencia en Roblox (ej. Blox Fruits, Adopt Me)..."
-              value={apiQuery}
-              onChange={(e) => setApiQuery(e.target.value)}
-            />
-            <Button type="submit" variant="secondary" loading={searchingApi} leftIcon={<Search size={14} />}>
-              Buscar
-            </Button>
-          </form>
-
-          {apiResults.length > 0 && (
-            <div className="dx-card-grid" style={{ marginTop: 14 }}>
-              {apiResults.map((item) => (
-                <div key={item.placeId} className="dx-mini-card">
-                  <strong>{item.name}</strong>
-                  <div className="dx-cell-sub">
-                    Place ID: {item.placeId}
-                    {item.playing !== null ? ` · ${item.playing.toLocaleString()} jugando` : ""}
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    leftIcon={<Plus size={13} />}
-                    onClick={() =>
-                      void createGame({
-                        placeId: item.placeId,
-                        name: item.name,
-                        universeId: item.universeId,
-                        thumbnailUrl: item.thumbnailUrl,
-                      })
-                    }
-                  >
-                    Guardar en catálogo
-                  </Button>
-                </div>
-              ))}
-            </div>
+          {tab === "catalog" ? (
+            <form onSubmit={handleAddGame} className="dx-toolbar">
+              <Input
+                type="number"
+                placeholder="Place ID (ej. 2753915549)"
+                value={placeId}
+                onChange={(e) => setPlaceId(e.target.value)}
+                required
+              />
+              <Input
+                placeholder="Nombre (opcional, se consulta automáticamente)"
+                value={gameName}
+                onChange={(e) => setGameName(e.target.value)}
+              />
+              <Button type="submit" variant="primary" loading={lookingUp} leftIcon={<Plus size={14} />}>
+                Agregar experiencia
+              </Button>
+            </form>
+          ) : (
+            <form onSubmit={handleAddPrivateServer} className="dx-toolbar">
+              <select
+                className="dx-select"
+                value={psGameId}
+                onChange={(e) => setPsGameId(e.target.value)}
+                required
+              >
+                <option value="">Selecciona experiencia...</option>
+                {games.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+              <Input
+                placeholder="Nombre del servidor privado"
+                value={psName}
+                onChange={(e) => setPsName(e.target.value)}
+                required
+              />
+              <Input
+                placeholder="URL o código de servidor privado"
+                value={psRef}
+                onChange={(e) => setPsRef(e.target.value)}
+                required
+              />
+              <Button type="submit" variant="primary" leftIcon={<Plus size={14} />}>
+                Guardar servidor
+              </Button>
+            </form>
           )}
         </CardBody>
       </Card>
 
-      {filtered.length === 0 ? (
-        <Card>
-          <CardBody>
-            <EmptyState
-              icon={<Gamepad2 size={26} />}
-              title="Sin experiencias guardadas"
-              description="Agrega tus juegos favoritos por Place ID o usando el buscador oficial."
-            />
-          </CardBody>
-        </Card>
-      ) : (
-        <div className="dx-card-grid">
-          {filtered.map((g) => (
-            <Card key={g.id}>
-              <CardBody>
-                <div className="dx-account-card">
-                  <div className="dx-account-card__top">
-                    <strong>{g.name}</strong>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`Alternar favorito de ${g.name}`}
-                      onClick={() => void toggleFavorite(g.id)}
-                      leftIcon={
-                        <Star
-                          size={14}
-                          color={g.isFavorite ? "#F59E0B" : "var(--text-muted)"}
-                          fill={g.isFavorite ? "#F59E0B" : "none"}
-                        />
-                      }
-                    />
-                  </div>
-                  <div className="dx-cell-sub">Place ID: {g.placeId}</div>
-                  <div className="dx-inline-actions" style={{ marginTop: 8 }}>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      leftIcon={<Play size={13} />}
-                      onClick={() => void launchExperience({ placeId: g.placeId, gameName: g.name })}
-                    >
-                      Abrir
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      leftIcon={<Server size={13} />}
-                      onClick={() => void openServersModal(g.placeId, g.name)}
-                    >
-                      Servidores
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`Eliminar ${g.name}`}
-                      leftIcon={<Trash2 size={13} />}
-                      onClick={() => void deleteGame(g.id)}
-                    />
-                  </div>
-                </div>
-              </CardBody>
-            </Card>
-          ))}
-        </div>
-      )}
-
-      <Modal open={showAdd} title="Agregar experiencia por Place ID" onClose={() => setShowAdd(false)}>
-        <form className="dx-form-stack" onSubmit={(e) => void handleAddGame(e)}>
-          <Input
-            label="Place ID"
-            type="number"
-            placeholder="Ej. 2753915549"
-            value={placeIdInput}
-            onChange={(e) => setPlaceIdInput(e.target.value)}
-            required
-          />
-          <Input
-            label="Nombre (opcional, se consultará si queda vacío)"
-            placeholder="Nombre de la experiencia"
-            value={nameInput}
-            onChange={(e) => setNameInput(e.target.value)}
-          />
-          <div className="dx-modal-actions">
-            <Button type="button" variant="ghost" onClick={() => setShowAdd(false)}>
-              Cancelar
-            </Button>
-            <Button type="submit" variant="primary">
-              Guardar
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal
-        open={serversModalGame !== null}
-        title={`Servidores públicos — ${serversModalGame?.name ?? ""}`}
-        onClose={() => setServersModalGame(null)}
-      >
-        {loadingServers ? (
-          <div className="dx-cell-sub">Consultando servidores públicos oficiales...</div>
-        ) : publicServers.length === 0 ? (
-          <div className="dx-cell-sub">No se encontraron servidores públicos disponibles.</div>
-        ) : (
-          <div className="dx-profile-list">
-            {publicServers.map((srv) => (
-              <div key={srv.jobId} className="dx-profile-row">
-                <div>
-                  <Badge variant="info">
-                    {srv.playing}/{srv.maxPlayers} jugadores
-                  </Badge>
-                  <div className="dx-cell-sub">
-                    Ping: {srv.ping ?? "—"} ms · FPS: {srv.fps ? srv.fps.toFixed(0) : "—"}
-                  </div>
-                </div>
+      {tab === "catalog" ? (
+        <>
+          <Card>
+            <CardBody>
+              <div className="dx-toolbar">
+                <Input
+                  placeholder="Buscar por nombre o Place ID..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  leftIcon={<Search size={14} />}
+                />
                 <Button
-                  variant="primary"
                   size="sm"
-                  leftIcon={<Play size={13} />}
-                  onClick={() => {
-                    if (serversModalGame) {
-                      void launchExperience({
-                        placeId: serversModalGame.placeId,
-                        gameName: serversModalGame.name,
-                        jobId: srv.jobId,
-                      });
-                    }
-                  }}
+                  variant={onlyFavorites ? "primary" : "secondary"}
+                  leftIcon={<Star size={14} />}
+                  onClick={() => setOnlyFavorites((v) => !v)}
                 >
-                  Unirse
+                  Solo favoritos
                 </Button>
               </div>
-            ))}
+            </CardBody>
+          </Card>
+
+          {filteredGames.length === 0 ? (
+            <EmptyState
+              icon={<Gamepad2 size={28} />}
+              title="Sin experiencias guardadas"
+              description="Agrega un Place ID de Roblox para crear tu catálogo local de experiencias."
+            />
+          ) : (
+            <div className="dx-accounts-grid">
+              {filteredGames.map((g) => (
+                <Card key={g.id}>
+                  <CardBody>
+                    <div className="dx-account-card__name">
+                      <strong>{g.name}</strong>
+                      <button
+                        type="button"
+                        className={`dx-star-btn ${g.isFavorite ? "dx-star-btn--active" : ""}`}
+                        onClick={() => toggleFavorite(g.id)}
+                        aria-label="Favorito"
+                      >
+                        <Star size={14} />
+                      </button>
+                    </div>
+                    <p className="dx-muted-text" style={{ fontSize: 12, margin: "4px 0 10px" }}>
+                      Place ID: {g.placeId}
+                    </p>
+                    <div className="dx-inline-actions">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        leftIcon={<Play size={13} />}
+                        onClick={() => launchExperience({ placeId: g.placeId, gameName: g.name })}
+                      >
+                        Jugar
+                      </Button>
+                      <Button size="sm" variant="secondary" leftIcon={<Eye size={13} />} onClick={() => openDetails(g)}>
+                        Detalles
+                      </Button>
+                      <Button size="sm" variant="ghost" leftIcon={<Trash2 size={13} />} onClick={() => deleteGame(g.id)}>
+                        Eliminar
+                      </Button>
+                    </div>
+                  </CardBody>
+                </Card>
+              ))}
+            </div>
+          )}
+        </>
+      ) : privateServers.length === 0 ? (
+        <EmptyState
+          icon={<Server size={28} />}
+          title="Sin servidores privados registrados"
+          description="Agrega enlaces oficiales o códigos de servidores privados vinculados a tus experiencias."
+        />
+      ) : (
+        <Card>
+          <CardBody>
+            <div className="dx-table-wrap">
+              <table className="dx-table">
+                <thead>
+                  <tr>
+                    <th>Nombre</th>
+                    <th>Experiencia</th>
+                    <th>Referencia / Enlace</th>
+                    <th>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {privateServers.map((ps) => {
+                    const g = games.find((x) => x.id === ps.gameId);
+                    const refVal = ps.accessCodeRef ?? "";
+                    const isUrl = refVal.startsWith("http");
+                    return (
+                      <tr key={ps.id}>
+                        <td><strong>{ps.name}</strong></td>
+                        <td>{g?.name ?? "—"}</td>
+                        <td>
+                          {isUrl ? (
+                            <a href={refVal} target="_blank" rel="noreferrer" className="dx-link-inline">
+                              Abrir enlace <ExternalLink size={12} />
+                            </a>
+                          ) : (
+                            <code>{refVal || "—"}</code>
+                          )}
+                        </td>
+                        <td>
+                          <div className="dx-inline-actions">
+                            {g && (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                leftIcon={<Play size={13} />}
+                                onClick={() =>
+                                  launchExperience({
+                                    placeId: g.placeId,
+                                    gameName: g.name,
+                                    privateServerId: ps.id,
+                                  })
+                                }
+                              >
+                                Unirse
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              leftIcon={<Trash2 size={13} />}
+                              onClick={() => deletePrivateServer(ps.id)}
+                            >
+                              Eliminar
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardBody>
+        </Card>
+      )}
+
+      <Modal
+        open={Boolean(detailGame)}
+        title={detailGame ? detailGame.name : "Detalles del juego"}
+        onClose={() => setDetailGame(null)}
+      >
+        {detailGame && (
+          <div className="dx-form-stack">
+            <div className="dx-details-list">
+              <div><strong>Place ID:</strong> {detailGame.placeId}</div>
+              <div><strong>Universe ID:</strong> {detailGame.universeId ?? "—"}</div>
+              <div>
+                <a
+                  href={`https://www.roblox.com/games/${detailGame.placeId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="dx-link-inline"
+                >
+                  Abrir página de la experiencia en Roblox <ExternalLink size={12} />
+                </a>
+              </div>
+            </div>
+            <h3 style={{ margin: "12px 0 6px", fontSize: 14 }}>Servidores públicos disponibles</h3>
+            {loadingServers ? (
+              <p className="dx-muted-text">Consultando servidores públicos...</p>
+            ) : publicServers.length === 0 ? (
+              <p className="dx-muted-text">No se encontraron servidores públicos o sin conexión.</p>
+            ) : (
+              <div className="dx-details-list">
+                {publicServers.slice(0, 6).map((srv) => (
+                  <div key={srv.jobId} className="dx-inline-actions">
+                    <Badge variant="info">
+                      {srv.playing}/{srv.maxPlayers}
+                    </Badge>
+                    <span className="dx-muted-text" style={{ fontSize: 12 }}>
+                      Ping: {srv.ping ?? "—"} ms
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        launchExperience({
+                          placeId: detailGame.placeId,
+                          gameName: detailGame.name,
+                          jobId: srv.jobId,
+                        })
+                      }
+                    >
+                      Unirse
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </Modal>

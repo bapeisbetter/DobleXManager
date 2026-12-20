@@ -3,5 +3,7 @@ pub mod dashboard;
 pub mod games;
 pub mod instances;
 pub mod logs;
+pub mod oauth;
 pub mod settings;
 pub mod system;
+pub mod tools;

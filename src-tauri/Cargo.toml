@@ -1,6 +1,6 @@
 [package]
 name = "doble-x-manager"
-version = "0.3.0"
+version = "0.4.0"
 description = "Doble X Manager — Desktop manager for Roblox processes, accounts, games, and Windows workspaces"
 authors = ["Doble X"]
 edition = "2021"
@@ -25,8 +25,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["sync", "time", "rt-multi-thread"] }
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "net"] }
 url = "2"
+sha2 = "0.10"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

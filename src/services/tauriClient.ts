@@ -1,6 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AccountExtendedMeta,
+  BackupRecord,
+  DiagnosticReport,
+  GroupExtendedMeta,
+  OAuthConfigStatus,
+  OAuthLinkResult,
+  PresetRecord,
+  StoredNotification,
+  UpdateCheckResult,
   AccountGroup,
   AccountRecord,
   ActivityLogEntry,
@@ -1004,4 +1013,232 @@ export async function subscribeToBackendEvents(handlers: {
       }
     }
   };
+}
+
+// ============================================================================
+async function safeInvoke<T>(
+  command: string,
+  args: Record<string, unknown> | undefined,
+  fallback: () => T,
+): Promise<T> {
+  if (isTauriRuntime()) {
+    return invoke<T>(command, args);
+  }
+  return fallback();
+}
+
+// Phase 3 IPC Wrappers (OAuth 2.0, Extended Meta, Win32, Presets, Tools)
+// ============================================================================
+
+export async function getOAuthConfigStatus(): Promise<OAuthConfigStatus> {
+  return safeInvoke<OAuthConfigStatus>("get_oauth_config_status", undefined, () => ({
+    configured: false,
+    clientIdPreview: null,
+    redirectUri: "http://127.0.0.1:48921/oauth/callback",
+    scopes: "openid profile",
+    dpapiAvailable: false,
+    missingRequirements: ["oauth_client_id"],
+    notice:
+      "Modo standalone sin backend Tauri. Configura un Client ID oficial de Roblox Open Cloud OAuth 2.0 en Settings > Accounts para vincular cuentas.",
+  }));
+}
+
+export async function startRobloxOAuthLink(accountId: string): Promise<OAuthLinkResult> {
+  return safeInvoke<OAuthLinkResult>("start_roblox_oauth_link", { accountId }, () => ({
+    accountId,
+    oauthState: "authorization_error",
+    subject: null,
+    username: null,
+    displayName: null,
+    profileUrl: null,
+    avatarUrl: null,
+    accountCreatedAt: null,
+    scopes: null,
+    expiresAt: null,
+    message:
+      "La autorización OAuth 2.0 requiere el entorno de escritorio Tauri con Client ID oficial configurado.",
+  }));
+}
+
+export async function refreshAccountOAuth(accountId: string): Promise<OAuthLinkResult> {
+  return safeInvoke<OAuthLinkResult>("refresh_account_oauth", { accountId }, () => ({
+    accountId,
+    oauthState: "expired",
+    subject: null,
+    username: null,
+    displayName: null,
+    profileUrl: null,
+    avatarUrl: null,
+    accountCreatedAt: null,
+    scopes: null,
+    expiresAt: null,
+    message: "Renovación OAuth disponible únicamente en escritorio Tauri.",
+  }));
+}
+
+export async function revokeAccountOAuth(accountId: string): Promise<boolean> {
+  return safeInvoke<boolean>("revoke_account_oauth", { accountId }, () => true);
+}
+
+export async function listAccountExtendedMeta(): Promise<AccountExtendedMeta[]> {
+  return safeInvoke<AccountExtendedMeta[]>("list_account_extended_meta", undefined, () => []);
+}
+
+export async function updateAccountExtendedMeta(params: {
+  accountId: string;
+  tags?: string[] | null;
+  isFavorite?: boolean | null;
+  profileUrl?: string | null;
+}): Promise<void> {
+  return safeInvoke<void>("update_account_extended_meta", params, () => undefined);
+}
+
+export async function listGroupExtendedMeta(): Promise<GroupExtendedMeta[]> {
+  return safeInvoke<GroupExtendedMeta[]>("list_group_extended_meta", undefined, () => []);
+}
+
+export async function updateGroupExtended(params: {
+  id: string;
+  name: string;
+  colorHex: string;
+  description?: string | null;
+  icon?: string | null;
+  sortOrder?: number | null;
+}): Promise<AccountGroup> {
+  return safeInvoke<AccountGroup>("update_group_extended", params, () => ({
+    id: params.id,
+    name: params.name,
+    colorHex: params.colorHex,
+    sortOrder: params.sortOrder ?? 0,
+    createdAt: new Date().toISOString(),
+  }));
+}
+
+export async function deleteGroupWithReassignment(
+  id: string,
+  reassignToGroupId?: string | null,
+): Promise<boolean> {
+  return safeInvoke<boolean>(
+    "delete_group_with_reassignment",
+    { id, reassignToGroupId: reassignToGroupId ?? null },
+    () => true,
+  );
+}
+
+export async function minimizeInstance(pid: number, startTimeSecs?: number): Promise<boolean> {
+  return safeInvoke<boolean>("minimize_instance", { pid, startTimeSecs: startTimeSecs ?? null }, () => true);
+}
+
+export async function restoreInstance(pid: number, startTimeSecs?: number): Promise<boolean> {
+  return safeInvoke<boolean>("restore_instance", { pid, startTimeSecs: startTimeSecs ?? null }, () => true);
+}
+
+export async function listPresets(): Promise<PresetRecord[]> {
+  return safeInvoke<PresetRecord[]>("list_presets", undefined, () => []);
+}
+
+export async function createPreset(params: {
+  name: string;
+  description?: string | null;
+  payloadJson: string;
+}): Promise<PresetRecord> {
+  const now = new Date().toISOString();
+  return safeInvoke<PresetRecord>("create_preset", params, () => ({
+    id: `preset-${Date.now()}`,
+    name: params.name,
+    description: params.description ?? null,
+    payloadJson: params.payloadJson,
+    createdAt: now,
+    updatedAt: now,
+  }));
+}
+
+export async function updatePreset(params: {
+  id: string;
+  name: string;
+  description?: string | null;
+  payloadJson: string;
+}): Promise<PresetRecord> {
+  const now = new Date().toISOString();
+  return safeInvoke<PresetRecord>("update_preset", params, () => ({
+    id: params.id,
+    name: params.name,
+    description: params.description ?? null,
+    payloadJson: params.payloadJson,
+    createdAt: now,
+    updatedAt: now,
+  }));
+}
+
+export async function deletePreset(id: string): Promise<boolean> {
+  return safeInvoke<boolean>("delete_preset", { id }, () => true);
+}
+
+export async function listStoredNotifications(limit?: number): Promise<StoredNotification[]> {
+  return safeInvoke<StoredNotification[]>(
+    "list_stored_notifications",
+    { limit: limit ?? 100 },
+    () => [],
+  );
+}
+
+export async function markNotificationRead(id: string, isRead: boolean): Promise<boolean> {
+  return safeInvoke<boolean>("mark_notification_read", { id, isRead }, () => true);
+}
+
+export async function markAllNotificationsRead(): Promise<number> {
+  return safeInvoke<number>("mark_all_notifications_read", undefined, () => 0);
+}
+
+export async function deleteStoredNotification(id: string): Promise<boolean> {
+  return safeInvoke<boolean>("delete_stored_notification", { id }, () => true);
+}
+
+export async function clearStoredNotifications(): Promise<number> {
+  return safeInvoke<number>("clear_stored_notifications", undefined, () => 0);
+}
+
+export async function listBackups(): Promise<BackupRecord[]> {
+  return safeInvoke<BackupRecord[]>("list_backups", undefined, () => []);
+}
+
+export async function validateDatabaseBackup(filePath: string): Promise<string> {
+  return safeInvoke<string>("validate_database_backup", { filePath }, () => "ok");
+}
+
+export async function runSystemDiagnostics(): Promise<DiagnosticReport> {
+  return safeInvoke<DiagnosticReport>("run_system_diagnostics", undefined, () => ({
+    generatedAt: new Date().toISOString(),
+    appVersion: "0.4.0",
+    os: "standalone",
+    arch: "browser",
+    schemaVersion: 4,
+    checks: [
+      {
+        id: "sqlite",
+        name: "Integridad de base de datos SQLite",
+        status: "ok",
+        detail: "Modo standalone (sin backend nativo activo)",
+      },
+      {
+        id: "oauth",
+        name: "Configuración Roblox OAuth 2.0",
+        status: "warn",
+        detail: "Client ID de Roblox Open Cloud aún no configurado.",
+      },
+    ],
+    recentErrorCount: 0,
+  }));
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  return safeInvoke<UpdateCheckResult>("check_for_updates", undefined, () => ({
+    currentVersion: "0.4.0",
+    latestVersion: "0.4.0",
+    updateAvailable: false,
+    releaseUrl: "https://github.com/bapeisbetter/DobleXManager/releases",
+    changelog: "Versión actual 0.4.0 (modo standalone).",
+    checkedAt: new Date().toISOString(),
+    statusMessage: "Estas ejecutando la versión actual 0.4.0.",
+  }));
 }

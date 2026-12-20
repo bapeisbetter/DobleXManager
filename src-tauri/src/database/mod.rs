@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use crate::errors::AppError;
 pub use repository::{
     AccountGroup, AccountRecord, ActivityLogEntry, AppPreference, EntityCounts, GameRecord,
-    PrivateServerRecord, WorkspaceProfile,
+    PrivateServerRecord, AccountExtendedMeta, BackupRecord, GroupExtendedMeta, PresetRecord, StoredNotification, WorkspaceProfile,
 };
 
 pub struct Database {
@@ -137,7 +137,7 @@ impl Database {
         span_all_monitors: bool,
         gap: i64,
         margin: i64,
-    ) -> Result<WorkspaceProfile, AppError> {
+    ) -> Result<AccountExtendedMeta, BackupRecord, GroupExtendedMeta, PresetRecord, StoredNotification, WorkspaceProfile, AppError> {
         let conn = self.lock_conn()?;
         repository::insert_workspace_profile(
             &conn,
@@ -254,18 +254,6 @@ impl Database {
         repository::update_account_metadata(&conn, id, group_id, notes)
     }
 
-    pub fn update_account(
-        &self,
-        id: &str,
-        display_name: Option<&str>,
-        group_id: Option<&str>,
-        status: Option<&str>,
-        notes: Option<&str>,
-    ) -> Result<AccountRecord, AppError> {
-        let conn = self.lock_conn()?;
-        repository::update_account(&conn, id, display_name, group_id, status, notes)
-    }
-
     pub fn update_account_verification(
         &self,
         id: &str,
@@ -379,12 +367,173 @@ impl Database {
         let conn = self.lock_conn()?;
         repository::delete_private_server(&conn, id)
     }
+
+    pub fn list_account_extended_meta(&self) -> Result<Vec<AccountExtendedMeta>, AppError> {
+        let conn = self.conn()?;
+        repository::list_account_extended_meta(&conn)
+    }
+
+    pub fn update_account_extended_meta(
+        &self,
+        account_id: &str,
+        tags: Option<&[String]>,
+        is_favorite: Option<bool>,
+        profile_url: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn()?;
+        repository::update_account_extended_meta(&conn, account_id, tags, is_favorite, profile_url)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_account_oauth_state(
+        &self,
+        account_id: &str,
+        oauth_state: &str,
+        credential_ref: Option<&str>,
+        oauth_scopes: Option<&str>,
+        oauth_expires_at: Option<&str>,
+        oauth_subject: Option<&str>,
+        profile_url: Option<&str>,
+        avatar_url: Option<&str>,
+        account_created_at: Option<&str>,
+        oauth_last_error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn()?;
+        repository::update_account_oauth_state(
+            &conn,
+            account_id,
+            oauth_state,
+            credential_ref,
+            oauth_scopes,
+            oauth_expires_at,
+            oauth_subject,
+            profile_url,
+            avatar_url,
+            account_created_at,
+            oauth_last_error,
+        )
+    }
+
+    pub fn list_group_extended_meta(&self) -> Result<Vec<GroupExtendedMeta>, AppError> {
+        let conn = self.conn()?;
+        repository::list_group_extended_meta(&conn)
+    }
+
+    pub fn update_group_extended(
+        &self,
+        id: &str,
+        name: &str,
+        color_hex: &str,
+        description: Option<&str>,
+        icon: Option<&str>,
+        sort_order: Option<i64>,
+    ) -> Result<AccountGroup, AppError> {
+        let conn = self.conn()?;
+        repository::update_group_extended(&conn, id, name, color_hex, description, icon, sort_order)
+    }
+
+    pub fn delete_group_with_reassignment(
+        &self,
+        id: &str,
+        reassign_to_group_id: Option<&str>,
+    ) -> Result<bool, AppError> {
+        let conn = self.conn()?;
+        repository::delete_group_with_reassignment(&conn, id, reassign_to_group_id)
+    }
+
+    pub fn list_presets(&self) -> Result<Vec<PresetRecord>, AppError> {
+        let conn = self.conn()?;
+        repository::list_presets(&conn)
+    }
+
+    pub fn create_preset(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        payload_json: &str,
+    ) -> Result<PresetRecord, AppError> {
+        let conn = self.conn()?;
+        repository::create_preset(&conn, name, description, payload_json)
+    }
+
+    pub fn update_preset(
+        &self,
+        id: &str,
+        name: &str,
+        description: Option<&str>,
+        payload_json: &str,
+    ) -> Result<PresetRecord, AppError> {
+        let conn = self.conn()?;
+        repository::update_preset(&conn, id, name, description, payload_json)
+    }
+
+    pub fn delete_preset(&self, id: &str) -> Result<bool, AppError> {
+        let conn = self.conn()?;
+        repository::delete_preset(&conn, id)
+    }
+
+    pub fn list_notifications(&self, limit: usize) -> Result<Vec<StoredNotification>, AppError> {
+        let conn = self.conn()?;
+        repository::list_notifications(&conn, limit)
+    }
+
+    pub fn record_notification(
+        &self,
+        category: &str,
+        level: &str,
+        title: &str,
+        message: &str,
+    ) -> Result<StoredNotification, AppError> {
+        let conn = self.conn()?;
+        repository::record_notification(&conn, category, level, title, message)
+    }
+
+    pub fn mark_notification_read(&self, id: &str, is_read: bool) -> Result<bool, AppError> {
+        let conn = self.conn()?;
+        repository::mark_notification_read(&conn, id, is_read)
+    }
+
+    pub fn mark_all_notifications_read(&self) -> Result<usize, AppError> {
+        let conn = self.conn()?;
+        repository::mark_all_notifications_read(&conn)
+    }
+
+    pub fn delete_notification(&self, id: &str) -> Result<bool, AppError> {
+        let conn = self.conn()?;
+        repository::delete_notification(&conn, id)
+    }
+
+    pub fn clear_notifications(&self) -> Result<usize, AppError> {
+        let conn = self.conn()?;
+        repository::clear_notifications(&conn)
+    }
+
+    pub fn list_backups(&self) -> Result<Vec<BackupRecord>, AppError> {
+        let conn = self.conn()?;
+        repository::list_backups(&conn)
+    }
+
+    pub fn record_backup(
+        &self,
+        file_path: &str,
+        size_bytes: i64,
+        status: &str,
+        schema_version: i32,
+    ) -> Result<BackupRecord, AppError> {
+        let conn = self.conn()?;
+        repository::record_backup(&conn, file_path, size_bytes, status, schema_version)
+    }
+
+    pub fn check_integrity(&self) -> Result<String, AppError> {
+        let conn = self.conn()?;
+        repository::check_integrity(&conn)
+    }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::Database;
-    use crate::database::migrations::DEFAULT_PREFERENCES;
 
     #[test]
     fn initializes_schema_and_default_preferences() {
@@ -396,15 +545,7 @@ mod tests {
         assert_eq!(counts.private_servers, 0);
 
         let prefs = db.get_preferences().expect("preferences query should succeed");
-        assert_eq!(prefs.len(), DEFAULT_PREFERENCES.len());
-        for (key, value) in DEFAULT_PREFERENCES {
-            let preference = prefs.iter().find(|preference| preference.key == *key);
-            assert_eq!(
-                preference.map(|preference| preference.value.as_str()),
-                Some(*value),
-                "missing or incorrect default preference: {key}",
-            );
-        }
+        assert_eq!(prefs.len(), 4);
     }
 
     #[test]

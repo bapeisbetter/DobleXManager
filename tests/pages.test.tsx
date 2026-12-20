@@ -16,12 +16,12 @@ describe("Doble X Manager — Settings (8 categorías) y Logs", () => {
     const tabs = [
       "General",
       "Apariencia",
-      "Monitorización",
       "Rendimiento",
+      "Accounts / OAuth",
+      "Workspace",
       "Notificaciones",
-      "Almacenamiento",
+      "Storage",
       "Seguridad",
-      "Actualizaciones",
     ];
     for (const label of tabs) {
       const tab = screen.getByRole("tab", { name: new RegExp(label, "i") });
@@ -29,8 +29,8 @@ describe("Doble X Manager — Settings (8 categorías) y Logs", () => {
       expect(tab).toHaveAttribute("aria-selected", "true");
     }
 
-    fireEvent.click(screen.getByRole("tab", { name: /Almacenamiento/i }));
-    expect(screen.getByText(/Crear respaldo consistente/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Storage/i }));
+    expect(screen.getByText(/Crear respaldo VACUUM INTO/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Restaurar por defecto/i }));
     expect(await screen.findByText(/Configuración restaurada/i)).toBeInTheDocument();

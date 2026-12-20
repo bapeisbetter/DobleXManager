@@ -3,39 +3,39 @@ import {
   Bell,
   Database,
   Gauge,
-  HardDrive,
+  KeyRound,
+  LayoutGrid,
   Palette,
-  RefreshCw,
   RotateCcw,
-  ShieldCheck,
-  Sliders,
+  Settings,
+  Shield,
 } from "lucide-react";
-import { Badge, Button, Card, CardBody, CardHeader } from "@/components";
-import { useAppShell, useSettings } from "@/hooks/useAppStore";
+import { Badge, Button, Card, CardBody, CardHeader, Input } from "@/components";
+import { useAccounts } from "@/stores/AccountsStore";
+import { useSettings } from "@/stores/SettingsStore";
 
 type SettingsTab =
   | "general"
   | "appearance"
-  | "monitoring"
   | "performance"
+  | "accounts"
+  | "workspace"
   | "notifications"
   | "storage"
-  | "security"
-  | "updates";
+  | "security";
 
-const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-  { id: "general", label: "General", icon: <Sliders size={14} /> },
+const TABS: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
+  { id: "general", label: "General", icon: <Settings size={14} /> },
   { id: "appearance", label: "Apariencia", icon: <Palette size={14} /> },
-  { id: "monitoring", label: "Monitorización", icon: <Gauge size={14} /> },
-  { id: "performance", label: "Rendimiento", icon: <HardDrive size={14} /> },
+  { id: "performance", label: "Rendimiento", icon: <Gauge size={14} /> },
+  { id: "accounts", label: "Accounts / OAuth", icon: <KeyRound size={14} /> },
+  { id: "workspace", label: "Workspace", icon: <LayoutGrid size={14} /> },
   { id: "notifications", label: "Notificaciones", icon: <Bell size={14} /> },
-  { id: "storage", label: "Almacenamiento", icon: <Database size={14} /> },
-  { id: "security", label: "Seguridad", icon: <ShieldCheck size={14} /> },
-  { id: "updates", label: "Actualizaciones", icon: <RefreshCw size={14} /> },
+  { id: "storage", label: "Storage", icon: <Database size={14} /> },
+  { id: "security", label: "Seguridad", icon: <Shield size={14} /> },
 ];
 
 export const SettingsPage: React.FC = () => {
-  const { systemInfo } = useAppShell();
   const {
     getPref,
     autoScanEnabled,
@@ -46,85 +46,82 @@ export const SettingsPage: React.FC = () => {
     confirmOnClose,
     notificationsEnabled,
     density,
+    theme,
+    accentColor,
     updatePreference,
     resetPreferences,
     createBackup,
   } = useSettings();
+  const { oauthConfig, refreshOAuthConfig } = useAccounts();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
-  const [lastBackupPath, setLastBackupPath] = useState<string | null>(null);
+  const [clientIdDraft, setClientIdDraft] = useState(() => getPref("oauth_client_id", ""));
+  const [redirectPortDraft, setRedirectPortDraft] = useState(() =>
+    getPref("oauth_redirect_port", "48921"),
+  );
 
-  const handleBackup = async () => {
-    const path = await createBackup();
-    if (path) setLastBackupPath(path);
+  const handleSaveOAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await updatePreference("oauth_client_id", clientIdDraft.trim());
+    await updatePreference("oauth_redirect_port", redirectPortDraft.trim() || "48921");
+    await refreshOAuthConfig();
   };
 
   return (
-    <div className="dx-page-stack">
-      <div className="dx-toolbar">
-        <div className="dx-settings-tabs" role="tablist" aria-label="Categorías de configuración">
-          {TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab.id}
-              className={`dx-tab-btn ${activeTab === tab.id ? "dx-tab-btn--active" : ""}`.trim()}
-              onClick={() => setActiveTab(tab.id)}
-            >
-              {tab.icon}
-              <span>{tab.label}</span>
-            </button>
-          ))}
-        </div>
-
-        <Button
-          variant="secondary"
-          size="sm"
-          leftIcon={<RotateCcw size={13} />}
-          onClick={() => void resetPreferences()}
-        >
-          Restaurar por defecto
-        </Button>
-      </div>
+    <div className="dx-page">
+      <Card>
+        <CardHeader
+          title="Configuración 2.0"
+          subtitle="Todas las opciones se guardan en SQLite y se aplican en tiempo real."
+          action={
+            <Button size="sm" variant="ghost" leftIcon={<RotateCcw size={14} />} onClick={resetPreferences}>
+              Restaurar por defecto
+            </Button>
+          }
+        />
+        <CardBody>
+          <div className="dx-tabs-row" role="tablist">
+            {TABS.map((t) => (
+              <Button
+                key={t.id}
+                role="tab"
+                aria-selected={activeTab === t.id}
+                size="sm"
+                variant={activeTab === t.id ? "primary" : "secondary"}
+                leftIcon={t.icon}
+                onClick={() => setActiveTab(t.id)}
+              >
+                {t.label}
+              </Button>
+            ))}
+          </div>
+        </CardBody>
+      </Card>
 
       {activeTab === "general" && (
         <Card>
-          <CardHeader title="General" subtitle="Comportamiento principal e idioma" />
+          <CardHeader title="General" subtitle="Comportamiento general de DobleXManager." />
           <CardBody>
             <div className="dx-settings-list">
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Idioma de interfaz</strong>
-                  <div className="dx-cell-sub">Idioma persistido en preferencias locales.</div>
-                </div>
+              <label className="dx-setting-row">
+                <span>Confirmar al cerrar si hay instancias activas</span>
+                <input
+                  type="checkbox"
+                  checked={confirmOnClose}
+                  onChange={(e) => updatePreference("confirm_on_close", String(e.target.checked))}
+                />
+              </label>
+              <label className="dx-setting-row">
+                <span>Idioma de interfaz</span>
                 <select
-                  aria-label="Idioma"
                   className="dx-select"
                   value={getPref("language", "es")}
-                  onChange={(e) => void updatePreference("language", e.target.value)}
+                  onChange={(e) => updatePreference("language", e.target.value)}
                 >
                   <option value="es">Español</option>
                   <option value="en">English</option>
                 </select>
-              </div>
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Confirmar al cerrar con procesos activos</strong>
-                  <div className="dx-cell-sub">
-                    Muestra un diálogo de confirmación si existen ventanas de Roblox abiertas.
-                  </div>
-                </div>
-                <Button
-                  variant={confirmOnClose ? "primary" : "secondary"}
-                  size="sm"
-                  onClick={() =>
-                    void updatePreference("confirm_on_close", confirmOnClose ? "false" : "true")
-                  }
-                >
-                  {confirmOnClose ? "Activado" : "Desactivado"}
-                </Button>
-              </div>
+              </label>
             </div>
           </CardBody>
         </Card>
@@ -132,97 +129,45 @@ export const SettingsPage: React.FC = () => {
 
       {activeTab === "appearance" && (
         <Card>
-          <CardHeader title="Apariencia" subtitle="Tema visual y densidad de controles" />
+          <CardHeader title="Apariencia" subtitle="Tema oscuro/claro, color de acento y densidad." />
           <CardBody>
             <div className="dx-settings-list">
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Tema visual</strong>
-                  <div className="dx-cell-sub">Paleta modular oscura de DobleXManager.</div>
-                </div>
+              <label className="dx-setting-row">
+                <span>Tema visual</span>
                 <select
-                  aria-label="Tema"
                   className="dx-select"
-                  value={getPref("theme", "dark")}
-                  onChange={(e) => void updatePreference("theme", e.target.value)}
+                  value={theme}
+                  onChange={(e) => updatePreference("theme", e.target.value)}
                 >
-                  <option value="dark">Oscuro (#09090D / #8B35E8)</option>
-                  <option value="system">Sistema</option>
+                  <option value="dark">Oscuro (Default)</option>
+                  <option value="light">Claro</option>
                 </select>
-              </div>
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Densidad de interfaz</strong>
-                  <div className="dx-cell-sub">Ajusta el espaciado en tablas y tarjetas.</div>
-                </div>
+              </label>
+              <label className="dx-setting-row">
+                <span>Densidad de interfaz</span>
                 <select
-                  aria-label="Densidad"
                   className="dx-select"
                   value={density}
-                  onChange={(e) => void updatePreference("density", e.target.value)}
+                  onChange={(e) => updatePreference("density", e.target.value)}
                 >
                   <option value="comfortable">Cómoda</option>
                   <option value="compact">Compacta</option>
                 </select>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-      )}
-
-      {activeTab === "monitoring" && (
-        <Card>
-          <CardHeader title="Monitorización" subtitle="Intervalos del motor centralizado" />
-          <CardBody>
-            <div className="dx-settings-list">
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Escaneo automático de procesos</strong>
-                  <div className="dx-cell-sub">Escaneo único por ciclo en segundo plano.</div>
+              </label>
+              <label className="dx-setting-row">
+                <span>Color de acento</span>
+                <div className="dx-color-row">
+                  {["#7C3AED", "#2563EB", "#10B981", "#F59E0B", "#EC4899"].map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`dx-color-dot ${accentColor === c ? "dx-color-dot--active" : ""}`}
+                      style={{ background: c }}
+                      onClick={() => updatePreference("accent_color", c)}
+                    />
+                  ))}
                 </div>
-                <Button
-                  variant={autoScanEnabled ? "primary" : "secondary"}
-                  size="sm"
-                  onClick={() =>
-                    void updatePreference(
-                      "auto_scan_processes",
-                      autoScanEnabled ? "false" : "true",
-                    )
-                  }
-                >
-                  {autoScanEnabled ? "Activado" : "Desactivado"}
-                </Button>
-              </div>
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Intervalo activo (ms)</strong>
-                </div>
-                <select
-                  className="dx-select"
-                  value={String(pollIntervalMs)}
-                  onChange={(e) => void updatePreference("process_poll_interval_ms", e.target.value)}
-                >
-                  <option value="2000">2000 ms</option>
-                  <option value="3000">3000 ms</option>
-                  <option value="5000">5000 ms</option>
-                  <option value="10000">10000 ms</option>
-                </select>
-              </div>
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Intervalo en segundo plano / Idle (ms)</strong>
-                </div>
-                <select
-                  className="dx-select"
-                  value={String(idleIntervalMs)}
-                  onChange={(e) => void updatePreference("process_idle_interval_ms", e.target.value)}
-                >
-                  <option value="8000">8000 ms</option>
-                  <option value="12000">12000 ms</option>
-                  <option value="20000">20000 ms</option>
-                  <option value="30000">30000 ms</option>
-                </select>
-              </div>
+              </label>
             </div>
           </CardBody>
         </Card>
@@ -230,42 +175,140 @@ export const SettingsPage: React.FC = () => {
 
       {activeTab === "performance" && (
         <Card>
-          <CardHeader title="Rendimiento" subtitle="Ahorro de CPU y memoria propia" />
+          <CardHeader title="Rendimiento y Polling Adaptativo" subtitle="Control del monitor centralizado." />
           <CardBody>
             <div className="dx-settings-list">
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Pausar escaneo al minimizar</strong>
-                  <div className="dx-cell-sub">Suspende el polling cuando la app no está visible.</div>
-                </div>
-                <Button
-                  variant={pauseWhenMinimized ? "primary" : "secondary"}
-                  size="sm"
-                  onClick={() =>
-                    void updatePreference(
-                      "pause_when_minimized",
-                      pauseWhenMinimized ? "false" : "true",
-                    )
+              <label className="dx-setting-row">
+                <span>Escaneo automático centralizado</span>
+                <input
+                  type="checkbox"
+                  checked={autoScanEnabled}
+                  onChange={(e) => updatePreference("auto_scan_enabled", String(e.target.checked))}
+                />
+              </label>
+              <label className="dx-setting-row">
+                <span>Pausar escaneo cuando la ventana está minimizada</span>
+                <input
+                  type="checkbox"
+                  checked={pauseWhenMinimized}
+                  onChange={(e) =>
+                    updatePreference("pause_when_minimized", String(e.target.checked))
                   }
+                />
+              </label>
+              <label className="dx-setting-row">
+                <span>Intervalo activo (ms)</span>
+                <select
+                  className="dx-select"
+                  value={String(pollIntervalMs)}
+                  onChange={(e) => updatePreference("poll_interval_ms", e.target.value)}
                 >
-                  {pauseWhenMinimized ? "Activado" : "Desactivado"}
-                </Button>
-              </div>
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Límite de historial de métricas</strong>
-                </div>
+                  <option value="2000">2000 ms</option>
+                  <option value="3000">3000 ms (Recomendado)</option>
+                  <option value="5000">5000 ms</option>
+                  <option value="10000">10000 ms</option>
+                </select>
+              </label>
+              <label className="dx-setting-row">
+                <span>Intervalo inactivo (ms)</span>
+                <select
+                  className="dx-select"
+                  value={String(idleIntervalMs)}
+                  onChange={(e) => updatePreference("idle_interval_ms", e.target.value)}
+                >
+                  <option value="6000">6000 ms</option>
+                  <option value="8000">8000 ms</option>
+                  <option value="15000">15000 ms</option>
+                </select>
+              </label>
+              <label className="dx-setting-row">
+                <span>Límite de puntos históricos</span>
                 <select
                   className="dx-select"
                   value={String(historyLimit)}
-                  onChange={(e) => void updatePreference("metrics_history_limit", e.target.value)}
+                  onChange={(e) => updatePreference("history_limit", e.target.value)}
                 >
-                  <option value="60">60 muestras</option>
-                  <option value="120">120 muestras</option>
-                  <option value="240">240 muestras</option>
-                  <option value="360">360 muestras</option>
+                  <option value="60">60</option>
+                  <option value="120">120</option>
+                  <option value="240">240</option>
                 </select>
+              </label>
+            </div>
+          </CardBody>
+        </Card>
+      )}
+
+      {activeTab === "accounts" && (
+        <Card>
+          <CardHeader
+            title="Accounts & Roblox OAuth 2.0 (PKCE)"
+            subtitle="Configura tu aplicación registrada en Roblox Creator Dashboard (OAuth 2.0 Public Client con PKCE S256)."
+          />
+          <CardBody>
+            <div className="dx-inline-actions" style={{ marginBottom: 12 }}>
+              <Badge variant={oauthConfig?.configured ? "success" : "warning"} dot>
+                {oauthConfig?.configured ? "Client ID configurado" : "Sin Client ID"}
+              </Badge>
+              <Badge variant="info">
+                Redirect URI: {oauthConfig?.redirectUri ?? `http://127.0.0.1:${redirectPortDraft}/oauth/callback`}
+              </Badge>
+            </div>
+            <form onSubmit={handleSaveOAuth} className="dx-form-stack">
+              <Input
+                label="Roblox OAuth 2.0 Client ID"
+                value={clientIdDraft}
+                onChange={(e) => setClientIdDraft(e.target.value)}
+                placeholder="Pega aquí tu Client ID oficial de Roblox Open Cloud"
+              />
+              <Input
+                label="Puerto local de callback (127.0.0.1)"
+                type="number"
+                value={redirectPortDraft}
+                onChange={(e) => setRedirectPortDraft(e.target.value)}
+              />
+              <p className="dx-muted-text" style={{ fontSize: 12 }}>
+                Registra exactamente <code>http://127.0.0.1:{redirectPortDraft || "48921"}/oauth/callback</code> como Redirect URI en tu app de Roblox Open Cloud con scopes <code>openid</code> y <code>profile</code>.
+              </p>
+              <div>
+                <Button type="submit" variant="primary">
+                  Guardar configuración OAuth
+                </Button>
               </div>
+            </form>
+          </CardBody>
+        </Card>
+      )}
+
+      {activeTab === "workspace" && (
+        <Card>
+          <CardHeader title="Workspace" subtitle="Preferencias predeterminadas de acomodo de ventanas." />
+          <CardBody>
+            <div className="dx-settings-list">
+              <label className="dx-setting-row">
+                <span>Espaciado predeterminado entre ventanas (px)</span>
+                <select
+                  className="dx-select"
+                  value={getPref("workspace_default_gap", "8")}
+                  onChange={(e) => updatePreference("workspace_default_gap", e.target.value)}
+                >
+                  <option value="0">0 px</option>
+                  <option value="4">4 px</option>
+                  <option value="8">8 px</option>
+                  <option value="12">12 px</option>
+                </select>
+              </label>
+              <label className="dx-setting-row">
+                <span>Margen exterior predeterminado (px)</span>
+                <select
+                  className="dx-select"
+                  value={getPref("workspace_default_margin", "8")}
+                  onChange={(e) => updatePreference("workspace_default_margin", e.target.value)}
+                >
+                  <option value="0">0 px</option>
+                  <option value="8">8 px</option>
+                  <option value="16">16 px</option>
+                </select>
+              </label>
             </div>
           </CardBody>
         </Card>
@@ -273,43 +316,19 @@ export const SettingsPage: React.FC = () => {
 
       {activeTab === "notifications" && (
         <Card>
-          <CardHeader title="Notificaciones" subtitle="Deduplicación automática de avisos" />
+          <CardHeader title="Notificaciones" subtitle="Control global de avisos y alertas." />
           <CardBody>
             <div className="dx-settings-list">
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Notificaciones en interfaz</strong>
-                </div>
-                <Button
-                  variant={notificationsEnabled ? "primary" : "secondary"}
-                  size="sm"
-                  onClick={() =>
-                    void updatePreference(
-                      "notifications_enabled",
-                      notificationsEnabled ? "false" : "true",
-                    )
+              <label className="dx-setting-row">
+                <span>Activar notificaciones visuales</span>
+                <input
+                  type="checkbox"
+                  checked={notificationsEnabled}
+                  onChange={(e) =>
+                    updatePreference("notifications_enabled", String(e.target.checked))
                   }
-                >
-                  {notificationsEnabled ? "Activadas" : "Desactivadas"}
-                </Button>
-              </div>
-              <div className="dx-setting-row">
-                <div>
-                  <strong>Notificar cambios de procesos</strong>
-                </div>
-                <Button
-                  variant={getPref("notify_process_changes", "true") !== "false" ? "primary" : "secondary"}
-                  size="sm"
-                  onClick={() =>
-                    void updatePreference(
-                      "notify_process_changes",
-                      getPref("notify_process_changes", "true") !== "false" ? "false" : "true",
-                    )
-                  }
-                >
-                  {getPref("notify_process_changes", "true") !== "false" ? "Activado" : "Desactivado"}
-                </Button>
-              </div>
+                />
+              </label>
             </div>
           </CardBody>
         </Card>
@@ -317,39 +336,13 @@ export const SettingsPage: React.FC = () => {
 
       {activeTab === "storage" && (
         <Card>
-          <CardHeader
-            title="Almacenamiento SQLite"
-            subtitle={`Esquema v${systemInfo?.schemaVersion ?? 3} · Modo WAL + Foreign Keys`}
-          />
+          <CardHeader title="Storage & Backups" subtitle="Base de datos SQLite en modo WAL y respaldos consistentes." />
           <CardBody>
-            <div className="dx-meta-list" style={{ marginBottom: 14 }}>
-              <div className="dx-meta-row">
-                <span>Ruta de base de datos</span>
-                <span className="dx-cell-path">{systemInfo?.databasePath ?? "—"}</span>
-              </div>
-              <div className="dx-meta-row">
-                <span>Retención de logs (días)</span>
-                <select
-                  className="dx-select"
-                  value={getPref("log_retention_days", "30")}
-                  onChange={(e) => void updatePreference("log_retention_days", e.target.value)}
-                >
-                  <option value="7">7 días</option>
-                  <option value="14">14 días</option>
-                  <option value="30">30 días</option>
-                  <option value="90">90 días</option>
-                </select>
-              </div>
+            <div className="dx-inline-actions">
+              <Button variant="primary" leftIcon={<Database size={14} />} onClick={createBackup}>
+                Crear respaldo VACUUM INTO
+              </Button>
             </div>
-
-            <Button variant="primary" size="sm" leftIcon={<Database size={14} />} onClick={() => void handleBackup()}>
-              Crear respaldo consistente (VACUUM INTO)
-            </Button>
-            {lastBackupPath && (
-              <div className="dx-form-hint" style={{ marginTop: 10 }}>
-                Último respaldo generado: <code>{lastBackupPath}</code>
-              </div>
-            )}
           </CardBody>
         </Card>
       )}
@@ -357,60 +350,16 @@ export const SettingsPage: React.FC = () => {
       {activeTab === "security" && (
         <Card>
           <CardHeader
-            title="Seguridad y Cumplimiento"
-            subtitle="Política estricta sin cookies, sin contraseñas y sin evasión de mutex"
-            action={
-              <Badge variant={systemInfo?.vaultStatus.dpapiAvailable ? "success" : "warning"}>
-                {systemInfo?.vaultStatus.dpapiAvailable ? "DPAPI Activo" : "Solo Windows DPAPI"}
-              </Badge>
-            }
+            title="Seguridad y Cumplimiento Oficial"
+            subtitle="Principios técnicos auditables aplicados en DobleXManager v0.4.0."
           />
           <CardBody>
-            <div className="dx-meta-list">
-              <div className="dx-meta-row">
-                <span>Plataforma de bóveda</span>
-                <strong>{systemInfo?.vaultStatus.platform ?? "—"}</strong>
-              </div>
-              <div className="dx-meta-row">
-                <span>Entradas DPAPI (OAuth 2.0)</span>
-                <strong>{systemInfo?.vaultStatus.storedEntries ?? 0}</strong>
-              </div>
-              <div className="dx-meta-row">
-                <span>Política activa</span>
-                <span>{systemInfo?.vaultStatus.policySummary ?? "Cifrado DPAPI estricto sin fallback inseguro."}</span>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-      )}
-
-      {activeTab === "updates" && (
-        <Card>
-          <CardHeader title="Actualizaciones e Información" subtitle="Versión unificada del paquete" />
-          <CardBody>
-            <div className="dx-meta-list">
-              <div className="dx-meta-row">
-                <span>Versión instalada</span>
-                <strong>v{systemInfo?.version ?? "0.3.0"}</strong>
-              </div>
-              <div className="dx-meta-row">
-                <span>Sistema operativo / Arquitectura</span>
-                <strong>
-                  {systemInfo?.os ?? "windows"} / {systemInfo?.arch ?? "x86_64"}
-                </strong>
-              </div>
-              <div className="dx-meta-row">
-                <span>Canal de actualizaciones</span>
-                <select
-                  className="dx-select"
-                  value={getPref("update_channel", "stable")}
-                  onChange={(e) => void updatePreference("update_channel", e.target.value)}
-                >
-                  <option value="stable">Estable</option>
-                  <option value="beta">Beta</option>
-                </select>
-              </div>
-            </div>
+            <ul className="dx-security-list">
+              <li>Autorización oficial exclusiva vía Roblox OAuth 2.0 + PKCE (S256) y validación estricta de state CSRF.</li>
+              <li>Almacenamiento cifrado de tokens mediante Windows DPAPI (CredentialVault), nunca en texto plano ni en logs.</li>
+              <li>Prohibida la captura de cookies .ROBLOSECURITY, contraseñas, AuthTicket o bypass de mutex.</li>
+              <li>Separación estricta entre perfil local, autorización OAuth en DobleXManager y sesión del cliente Roblox Player.</li>
+            </ul>
           </CardBody>
         </Card>
       )}

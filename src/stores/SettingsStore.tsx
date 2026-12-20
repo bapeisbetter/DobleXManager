@@ -14,6 +14,8 @@ interface SettingsContextValue {
   confirmOnClose: boolean;
   notificationsEnabled: boolean;
   density: "comfortable" | "compact";
+  theme: "dark" | "light";
+  accentColor: string;
   refreshPreferences: () => Promise<void>;
   setPreferenceFromEvent: (pref: AppPreference) => void;
   updatePreference: (key: string, value: string) => Promise<void>;
@@ -38,11 +40,16 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     ? "compact"
     : "comfortable") as "comfortable" | "compact";
 
+  const theme = (getPref("theme", "dark") === "light" ? "light" : "dark") as "dark" | "light";
+  const accentColor = getPref("accent_color", "#7C3AED");
+
   useEffect(() => {
     if (typeof document !== "undefined") {
       document.documentElement.dataset.density = density;
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.setProperty("--accent-primary", accentColor);
     }
-  }, [density]);
+  }, [density, theme, accentColor]);
 
   const refreshPreferences = useCallback(async () => {
     const list = await api.getAppPreferences();
@@ -79,11 +86,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const createBackup = useCallback(async () => {
     try {
       const path = await api.createDatabaseBackup();
-      pushNotification("success", "Respaldo SQLite creado", path);
+      pushNotification("success", "Respaldo creado", `Base de datos guardada en ${path}`);
       return path;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      pushNotification("error", "Error al respaldar base de datos", msg);
+      pushNotification("error", "Error al crear respaldo", String(err));
       return null;
     }
   }, [pushNotification]);
@@ -92,14 +98,16 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     () => ({
       preferences,
       getPref,
-      autoScanEnabled: getPref("auto_scan_processes", "true") !== "false",
-      pollIntervalMs: Math.max(1000, Number(getPref("process_poll_interval_ms", "3000")) || 3000),
-      idleIntervalMs: Math.max(3000, Number(getPref("process_idle_interval_ms", "12000")) || 12000),
+      autoScanEnabled: getPref("auto_scan_enabled", "true") !== "false",
+      pollIntervalMs: Number(getPref("poll_interval_ms", "3000")) || 3000,
+      idleIntervalMs: Number(getPref("idle_interval_ms", "8000")) || 8000,
       pauseWhenMinimized: getPref("pause_when_minimized", "true") !== "false",
-      historyLimit: Math.max(30, Number(getPref("metrics_history_limit", "120")) || 120),
+      historyLimit: Number(getPref("history_limit", "120")) || 120,
       confirmOnClose: getPref("confirm_on_close", "true") !== "false",
       notificationsEnabled: getPref("notifications_enabled", "true") !== "false",
       density,
+      theme,
+      accentColor,
       refreshPreferences,
       setPreferenceFromEvent,
       updatePreference,
@@ -110,6 +118,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       preferences,
       getPref,
       density,
+      theme,
+      accentColor,
       refreshPreferences,
       setPreferenceFromEvent,
       updatePreference,
@@ -123,6 +133,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
 export function useSettings(): SettingsContextValue {
   const ctx = useContext(SettingsContext);
-  if (!ctx) throw new Error("useSettings debe usarse dentro de SettingsProvider");
+  if (!ctx) {
+    throw new Error("useSettings debe utilizarse dentro de SettingsProvider");
+  }
   return ctx;
 }

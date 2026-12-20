@@ -1,8 +1,12 @@
 import React from "react";
 import {
   Activity,
+  Bell,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Download,
+  FolderKanban,
   Gamepad2,
   Gauge,
   LayoutDashboard,
@@ -11,6 +15,8 @@ import {
   ScrollText,
   Server,
   Settings,
+  Sliders,
+  Stethoscope,
   Users,
 } from "lucide-react";
 import { NAV_GROUP_LABELS, NAV_ITEMS } from "@/app/navigation";
@@ -19,18 +25,24 @@ import { Button } from "./Button";
 
 const SECTION_ICONS: Record<NavSectionId, React.ReactNode> = {
   dashboard: <LayoutDashboard size={17} />,
+  accounts: <Users size={17} />,
   overview: <Activity size={17} />,
   "open-roblox": <Play size={17} />,
-  accounts: <Users size={17} />,
+  groups: <FolderKanban size={17} />,
   games: <Gamepad2 size={17} />,
   "private-servers": <Server size={17} />,
   workspace: <LayoutGrid size={17} />,
+  presets: <Sliders size={17} />,
   performance: <Gauge size={17} />,
+  diagnostics: <Stethoscope size={17} />,
+  activity: <Clock size={17} />,
+  notifications: <Bell size={17} />,
   logs: <ScrollText size={17} />,
+  updates: <Download size={17} />,
   settings: <Settings size={17} />,
 };
 
-const GROUP_ORDER: NavGroupId[] = ["core", "management", "tools", "system"];
+const GROUP_ORDER: NavGroupId[] = ["main", "management", "system", "application"];
 
 export interface SidebarProps {
   activeSection: NavSectionId;
@@ -43,7 +55,7 @@ export interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   activeSection,
   collapsed,
-  appVersion = "0.3.0",
+  appVersion = "0.4.0",
   onSelectSection,
   onToggleCollapse,
 }) => {
@@ -140,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {!collapsed ? (
           <div className="dx-sidebar__meta">
             <span className="dx-sidebar__version">v{appVersion}</span>
-            <span className="dx-sidebar__phase">Desktop Suite</span>
+            <span className="dx-sidebar__phase">Phase 3 Suite</span>
           </div>
         ) : (
           <Button

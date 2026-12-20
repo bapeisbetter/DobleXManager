@@ -884,74 +884,6 @@ pub fn update_account_metadata(
         .ok_or_else(|| AppError::NotFound("Cuenta no encontrada".into()))
 }
 
-pub fn update_account(
-    conn: &Connection,
-    id: &str,
-    display_name: Option<&str>,
-    group_id: Option<&str>,
-    status: Option<&str>,
-    notes: Option<&str>,
-) -> Result<AccountRecord, AppError> {
-    let existing = query_account_by_id(conn, id)?
-        .ok_or_else(|| AppError::NotFound("Cuenta no encontrada".into()))?;
-
-    let clean_display = match display_name {
-        Some(value) => clean_optional_text(Some(value), 64),
-        None => existing.display_name,
-    };
-    let clean_group = match group_id {
-        Some(value) => clean_optional_text(Some(value), 64),
-        None => existing.group_id,
-    };
-    let clean_notes = match notes {
-        Some(value) => clean_optional_text(Some(value), 300),
-        None => existing.notes,
-    };
-    let clean_status = match status {
-        Some(value) => match value.trim() {
-            "verified" | "expired" | "locked" | "idle" => value.trim().to_string(),
-            _ => {
-                return Err(AppError::Validation(
-                    "Estado de cuenta inválido; use verified, expired, locked o idle".into(),
-                ))
-            }
-        },
-        None => existing.status,
-    };
-    let now = Utc::now().to_rfc3339();
-    let verified_ts = if clean_status == "verified" {
-        Some(now.as_str())
-    } else {
-        None
-    };
-
-    let changed = conn.execute(
-        "UPDATE accounts
-         SET display_name = ?1,
-             group_id = ?2,
-             status = ?3,
-             notes = ?4,
-             last_verified_at = COALESCE(?5, last_verified_at),
-             updated_at = ?6
-         WHERE id = ?7",
-        params![
-            &clean_display,
-            &clean_group,
-            &clean_status,
-            &clean_notes,
-            verified_ts,
-            &now,
-            id.trim()
-        ],
-    )?;
-    if changed == 0 {
-        return Err(AppError::NotFound("Cuenta no encontrada".into()));
-    }
-
-    query_account_by_id(conn, id)?
-        .ok_or_else(|| AppError::NotFound("Cuenta no encontrada".into()))
-}
-
 pub fn update_account_verification(
     conn: &Connection,
     id: &str,
@@ -1265,4 +1197,460 @@ pub fn update_private_server(
 pub fn delete_private_server(conn: &Connection, id: &str) -> Result<bool, AppError> {
     let deleted = conn.execute("DELETE FROM private_servers WHERE id = ?1", params![id.trim()])?;
     Ok(deleted > 0)
+}
+
+
+// ============================================================
+// Phase 3 Extensions: Presets, Notifications, Backups, OAuth & Extended Profiles
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetRecord {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub payload_json: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredNotification {
+    pub id: String,
+    pub category: String,
+    pub level: String,
+    pub title: String,
+    pub message: String,
+    pub is_read: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRecord {
+    pub id: String,
+    pub file_path: String,
+    pub size_bytes: i64,
+    pub status: String,
+    pub schema_version: i32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountExtendedMeta {
+    pub account_id: String,
+    pub profile_url: Option<String>,
+    pub tags: Vec<String>,
+    pub is_favorite: bool,
+    pub oauth_state: String,
+    pub oauth_scopes: Option<String>,
+    pub oauth_expires_at: Option<String>,
+    pub oauth_subject: Option<String>,
+    pub account_created_at: Option<String>,
+    pub oauth_last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupExtendedMeta {
+    pub group_id: String,
+    pub description: Option<String>,
+    pub icon: String,
+}
+
+pub fn list_account_extended_meta(conn: &Connection) -> Result<Vec<AccountExtendedMeta>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, profile_url, COALESCE(tags_json, '[]'), COALESCE(is_favorite, 0),
+                COALESCE(oauth_state, 'local_only'), oauth_scopes, oauth_expires_at,
+                oauth_subject, account_created_at, oauth_last_error
+         FROM accounts",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let tags_str: String = row.get(2)?;
+        let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
+        Ok(AccountExtendedMeta {
+            account_id: row.get(0)?,
+            profile_url: row.get(1)?,
+            tags,
+            is_favorite: row.get::<_, i64>(3)? != 0,
+            oauth_state: row.get(4)?,
+            oauth_scopes: row.get(5)?,
+            oauth_expires_at: row.get(6)?,
+            oauth_subject: row.get(7)?,
+            account_created_at: row.get(8)?,
+            oauth_last_error: row.get(9)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
+pub fn update_account_extended_meta(
+    conn: &Connection,
+    account_id: &str,
+    tags: Option<&[String]>,
+    is_favorite: Option<bool>,
+    profile_url: Option<&str>,
+) -> Result<(), AppError> {
+    let now = Utc::now().to_rfc3339();
+    if let Some(t) = tags {
+        let json = serde_json::to_string(t).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "UPDATE accounts SET tags_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, &now, account_id],
+        )?;
+    }
+    if let Some(fav) = is_favorite {
+        conn.execute(
+            "UPDATE accounts SET is_favorite = ?1, updated_at = ?2 WHERE id = ?3",
+            params![if fav { 1 } else { 0 }, &now, account_id],
+        )?;
+    }
+    if let Some(url) = profile_url {
+        conn.execute(
+            "UPDATE accounts SET profile_url = ?1, updated_at = ?2 WHERE id = ?3",
+            params![url, &now, account_id],
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_account_oauth_state(
+    conn: &Connection,
+    account_id: &str,
+    oauth_state: &str,
+    credential_ref: Option<&str>,
+    oauth_scopes: Option<&str>,
+    oauth_expires_at: Option<&str>,
+    oauth_subject: Option<&str>,
+    profile_url: Option<&str>,
+    avatar_url: Option<&str>,
+    account_created_at: Option<&str>,
+    oauth_last_error: Option<&str>,
+) -> Result<(), AppError> {
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE accounts SET
+            oauth_state = ?1,
+            credential_ref = COALESCE(?2, credential_ref),
+            oauth_scopes = ?3,
+            oauth_expires_at = ?4,
+            oauth_subject = COALESCE(?5, oauth_subject),
+            profile_url = COALESCE(?6, profile_url),
+            avatar_url = COALESCE(?7, avatar_url),
+            account_created_at = COALESCE(?8, account_created_at),
+            oauth_last_error = ?9,
+            last_verified_at = ?10,
+            updated_at = ?10
+         WHERE id = ?11",
+        params![
+            oauth_state,
+            credential_ref,
+            oauth_scopes,
+            oauth_expires_at,
+            oauth_subject,
+            profile_url,
+            avatar_url,
+            account_created_at,
+            oauth_last_error,
+            &now,
+            account_id
+        ],
+    )?;
+    if matches!(oauth_state, "disconnected" | "revoked") {
+        conn.execute(
+            "UPDATE accounts SET credential_ref = NULL WHERE id = ?1",
+            params![account_id],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn list_group_extended_meta(conn: &Connection) -> Result<Vec<GroupExtendedMeta>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, description, COALESCE(icon, 'folder') FROM account_groups",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(GroupExtendedMeta {
+            group_id: row.get(0)?,
+            description: row.get(1)?,
+            icon: row.get(2)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
+pub fn update_group_extended(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    color_hex: &str,
+    description: Option<&str>,
+    icon: Option<&str>,
+    sort_order: Option<i64>,
+) -> Result<AccountGroup, AppError> {
+    let grp = update_account_group(conn, id, name, color_hex)?;
+    conn.execute(
+        "UPDATE account_groups
+         SET description = ?1,
+             icon = COALESCE(?2, icon),
+             sort_order = COALESCE(?3, sort_order)
+         WHERE id = ?4",
+        params![description, icon, sort_order, id],
+    )?;
+    Ok(grp)
+}
+
+pub fn delete_group_with_reassignment(
+    conn: &Connection,
+    id: &str,
+    reassign_to_group_id: Option<&str>,
+) -> Result<bool, AppError> {
+    let now = Utc::now().to_rfc3339();
+    if let Some(target_id) = reassign_to_group_id {
+        if target_id == id {
+            return Err(AppError::Validation("El grupo destino no puede ser el mismo grupo a eliminar".into()));
+        }
+        conn.execute(
+            "UPDATE accounts SET group_id = ?1, updated_at = ?2 WHERE group_id = ?3",
+            params![target_id, &now, id],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE accounts SET group_id = NULL, updated_at = ?1 WHERE group_id = ?2",
+            params![&now, id],
+        )?;
+    }
+    delete_account_group(conn, id)
+}
+
+pub fn list_presets(conn: &Connection) -> Result<Vec<PresetRecord>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, description, payload_json, created_at, updated_at
+         FROM presets ORDER BY updated_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(PresetRecord {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            description: row.get(2)?,
+            payload_json: row.get(3)?,
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
+pub fn create_preset(
+    conn: &Connection,
+    name: &str,
+    description: Option<&str>,
+    payload_json: &str,
+) -> Result<PresetRecord, AppError> {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return Err(AppError::Validation("El nombre del preset es obligatorio".into()));
+    }
+    let _: serde_json::Value = serde_json::from_str(payload_json)
+        .map_err(|_| AppError::Validation("El payload del preset debe ser JSON válido".into()))?;
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO presets (id, name, description, payload_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![&id, clean, description, payload_json, &now, &now],
+    )?;
+    Ok(PresetRecord {
+        id,
+        name: clean.to_string(),
+        description: description.map(|s| s.to_string()),
+        payload_json: payload_json.to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+pub fn update_preset(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    description: Option<&str>,
+    payload_json: &str,
+) -> Result<PresetRecord, AppError> {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return Err(AppError::Validation("El nombre del preset es obligatorio".into()));
+    }
+    let _: serde_json::Value = serde_json::from_str(payload_json)
+        .map_err(|_| AppError::Validation("El payload del preset debe ser JSON válido".into()))?;
+    let now = Utc::now().to_rfc3339();
+    let updated = conn.execute(
+        "UPDATE presets SET name = ?1, description = ?2, payload_json = ?3, updated_at = ?4 WHERE id = ?5",
+        params![clean, description, payload_json, &now, id],
+    )?;
+    if updated == 0 {
+        return Err(AppError::NotFound("Preset no encontrado".into()));
+    }
+    conn.query_row(
+        "SELECT id, name, description, payload_json, created_at, updated_at FROM presets WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok(PresetRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                payload_json: row.get(3)?,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        },
+    )
+    .map_err(AppError::from)
+}
+
+pub fn delete_preset(conn: &Connection, id: &str) -> Result<bool, AppError> {
+    let n = conn.execute("DELETE FROM presets WHERE id = ?1", params![id])?;
+    Ok(n > 0)
+}
+
+pub fn list_notifications(conn: &Connection, limit: usize) -> Result<Vec<StoredNotification>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, category, level, title, message, is_read, created_at
+         FROM notifications ORDER BY created_at DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit.min(300) as i64], |row| {
+        Ok(StoredNotification {
+            id: row.get(0)?,
+            category: row.get(1)?,
+            level: row.get(2)?,
+            title: row.get(3)?,
+            message: row.get(4)?,
+            is_read: row.get::<_, i64>(5)? != 0,
+            created_at: row.get(6)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
+pub fn record_notification(
+    conn: &Connection,
+    category: &str,
+    level: &str,
+    title: &str,
+    message: &str,
+) -> Result<StoredNotification, AppError> {
+    let safe_level = match level {
+        "info" | "success" | "warning" | "error" => level,
+        _ => "info",
+    };
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO notifications (id, category, level, title, message, is_read, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+        params![&id, category, safe_level, title, message, &now],
+    )?;
+    Ok(StoredNotification {
+        id,
+        category: category.to_string(),
+        level: safe_level.to_string(),
+        title: title.to_string(),
+        message: message.to_string(),
+        is_read: false,
+        created_at: now,
+    })
+}
+
+pub fn mark_notification_read(conn: &Connection, id: &str, is_read: bool) -> Result<bool, AppError> {
+    let n = conn.execute(
+        "UPDATE notifications SET is_read = ?1 WHERE id = ?2",
+        params![if is_read { 1 } else { 0 }, id],
+    )?;
+    Ok(n > 0)
+}
+
+pub fn mark_all_notifications_read(conn: &Connection) -> Result<usize, AppError> {
+    let n = conn.execute("UPDATE notifications SET is_read = 1 WHERE is_read = 0", [])?;
+    Ok(n)
+}
+
+pub fn delete_notification(conn: &Connection, id: &str) -> Result<bool, AppError> {
+    let n = conn.execute("DELETE FROM notifications WHERE id = ?1", params![id])?;
+    Ok(n > 0)
+}
+
+pub fn clear_notifications(conn: &Connection) -> Result<usize, AppError> {
+    let n = conn.execute("DELETE FROM notifications", [])?;
+    Ok(n)
+}
+
+pub fn list_backups(conn: &Connection) -> Result<Vec<BackupRecord>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, file_path, size_bytes, status, schema_version, created_at
+         FROM backup_history ORDER BY created_at DESC LIMIT 50",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(BackupRecord {
+            id: row.get(0)?,
+            file_path: row.get(1)?,
+            size_bytes: row.get(2)?,
+            status: row.get(3)?,
+            schema_version: row.get(4)?,
+            created_at: row.get(5)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
+pub fn record_backup(
+    conn: &Connection,
+    file_path: &str,
+    size_bytes: i64,
+    status: &str,
+    schema_version: i32,
+) -> Result<BackupRecord, AppError> {
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO backup_history (id, file_path, size_bytes, status, schema_version, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![&id, file_path, size_bytes, status, schema_version, &now],
+    )?;
+    Ok(BackupRecord {
+        id,
+        file_path: file_path.to_string(),
+        size_bytes,
+        status: status.to_string(),
+        schema_version,
+        created_at: now,
+    })
+}
+
+pub fn check_integrity(conn: &Connection) -> Result<String, AppError> {
+    let status: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    Ok(status)
 }

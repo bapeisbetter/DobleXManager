@@ -65,3 +65,15 @@
   --font-sans: "Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 }
+
+:root[data-theme="light"] {
+  --bg-canvas: #f6f7fb;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eef0f6;
+  --bg-hover: #e5e8f0;
+  --border-subtle: #d6dae6;
+  --border-strong: #bcc3d4;
+  --text-primary: #141726;
+  --text-secondary: #4a5168;
+  --text-muted: #687089;
+}
