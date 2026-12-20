@@ -63,6 +63,11 @@ pub fn run() {
                 std::io::Error::new(std::io::ErrorKind::Other, err.to_string())
             })?;
 
+            let oauth = OAuthService::new().map_err(|err| {
+                tracing::error!("No se pudo inicializar servicio OAuth 2.0: {}", err);
+                std::io::Error::new(std::io::ErrorKind::Other, err.to_string())
+            })?;
+
             let process_monitor = ProcessMonitor::new();
             // Hydrate adaptive monitor settings from SQLite preferences at startup.
             if let Ok(prefs) = db.get_preferences() {
@@ -112,6 +117,7 @@ pub fn run() {
                 db: Arc::new(db),
                 vault: Arc::new(vault),
                 roblox_api: Arc::new(roblox_api),
+                oauth: Arc::new(oauth),
                 process_monitor: Arc::new(process_monitor),
                 instance_manager: Arc::new(instance_manager),
                 started_at: Utc::now().to_rfc3339(),

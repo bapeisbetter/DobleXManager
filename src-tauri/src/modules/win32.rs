@@ -721,19 +721,23 @@ mod tests {
 
 /// Minimizes the main window of a Roblox process safely via Win32 `ShowWindow`.
 pub fn minimize_process_window(pid: u32) -> Result<bool, AppError> {
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_MINIMIZE};
-        let wins = list_process_windows(&[pid]);
-        if let Some(win) = wins.first() {
-            unsafe {
-                ShowWindow(win.hwnd as _, SW_MINIMIZE);
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, ShowWindow, SW_MINIMIZE};
+        let Some(hwnd_val) = find_main_hwnd_for_pid(pid) else {
+            return Ok(false);
+        };
+        let hwnd = hwnd_val as HWND;
+        unsafe {
+            if IsWindow(hwnd) == 0 {
+                return Ok(false);
             }
-            return Ok(true);
+            ShowWindow(hwnd, SW_MINIMIZE);
         }
-        Ok(false)
+        Ok(true)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(windows))]
     {
         let _ = pid;
         Ok(false)
@@ -742,19 +746,23 @@ pub fn minimize_process_window(pid: u32) -> Result<bool, AppError> {
 
 /// Restores a minimized window of a Roblox process safely via Win32 `ShowWindow`.
 pub fn restore_process_window(pid: u32) -> Result<bool, AppError> {
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_RESTORE};
-        let wins = list_process_windows(&[pid]);
-        if let Some(win) = wins.first() {
-            unsafe {
-                ShowWindow(win.hwnd as _, SW_RESTORE);
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, ShowWindow, SW_RESTORE};
+        let Some(hwnd_val) = find_main_hwnd_for_pid(pid) else {
+            return Ok(false);
+        };
+        let hwnd = hwnd_val as HWND;
+        unsafe {
+            if IsWindow(hwnd) == 0 {
+                return Ok(false);
             }
-            return Ok(true);
+            ShowWindow(hwnd, SW_RESTORE);
         }
-        Ok(false)
+        Ok(true)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(windows))]
     {
         let _ = pid;
         Ok(false)

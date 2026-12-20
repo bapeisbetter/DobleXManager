@@ -191,6 +191,8 @@ pub async fn create_database_backup(
         let stamp = Utc::now().format("%Y%m%d_%H%M%S");
         let target = backup_dir.join(format!("doble_x_manager_backup_{}.db", stamp));
         let saved = db.create_backup(&target)?;
+        let size_bytes = std::fs::metadata(&saved).map(|m| m.len() as i64).unwrap_or(0);
+        let _ = db.record_backup(&saved, size_bytes, "ok", CURRENT_SCHEMA_VERSION);
         let entry = db.record_activity(
             "info",
             "database",

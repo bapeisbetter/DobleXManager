@@ -369,7 +369,7 @@ impl Database {
     }
 
     pub fn list_account_extended_meta(&self) -> Result<Vec<AccountExtendedMeta>, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::list_account_extended_meta(&conn)
     }
 
@@ -380,7 +380,7 @@ impl Database {
         is_favorite: Option<bool>,
         profile_url: Option<&str>,
     ) -> Result<(), AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::update_account_extended_meta(&conn, account_id, tags, is_favorite, profile_url)
     }
 
@@ -398,7 +398,7 @@ impl Database {
         account_created_at: Option<&str>,
         oauth_last_error: Option<&str>,
     ) -> Result<(), AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::update_account_oauth_state(
             &conn,
             account_id,
@@ -415,7 +415,7 @@ impl Database {
     }
 
     pub fn list_group_extended_meta(&self) -> Result<Vec<GroupExtendedMeta>, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::list_group_extended_meta(&conn)
     }
 
@@ -428,7 +428,7 @@ impl Database {
         icon: Option<&str>,
         sort_order: Option<i64>,
     ) -> Result<AccountGroup, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::update_group_extended(&conn, id, name, color_hex, description, icon, sort_order)
     }
 
@@ -437,12 +437,12 @@ impl Database {
         id: &str,
         reassign_to_group_id: Option<&str>,
     ) -> Result<bool, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::delete_group_with_reassignment(&conn, id, reassign_to_group_id)
     }
 
     pub fn list_presets(&self) -> Result<Vec<PresetRecord>, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::list_presets(&conn)
     }
 
@@ -452,7 +452,7 @@ impl Database {
         description: Option<&str>,
         payload_json: &str,
     ) -> Result<PresetRecord, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::create_preset(&conn, name, description, payload_json)
     }
 
@@ -463,17 +463,17 @@ impl Database {
         description: Option<&str>,
         payload_json: &str,
     ) -> Result<PresetRecord, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::update_preset(&conn, id, name, description, payload_json)
     }
 
     pub fn delete_preset(&self, id: &str) -> Result<bool, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::delete_preset(&conn, id)
     }
 
     pub fn list_notifications(&self, limit: usize) -> Result<Vec<StoredNotification>, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::list_notifications(&conn, limit)
     }
 
@@ -484,32 +484,32 @@ impl Database {
         title: &str,
         message: &str,
     ) -> Result<StoredNotification, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::record_notification(&conn, category, level, title, message)
     }
 
     pub fn mark_notification_read(&self, id: &str, is_read: bool) -> Result<bool, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::mark_notification_read(&conn, id, is_read)
     }
 
     pub fn mark_all_notifications_read(&self) -> Result<usize, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::mark_all_notifications_read(&conn)
     }
 
     pub fn delete_notification(&self, id: &str) -> Result<bool, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::delete_notification(&conn, id)
     }
 
     pub fn clear_notifications(&self) -> Result<usize, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::clear_notifications(&conn)
     }
 
     pub fn list_backups(&self) -> Result<Vec<BackupRecord>, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::list_backups(&conn)
     }
 
@@ -520,12 +520,12 @@ impl Database {
         status: &str,
         schema_version: i32,
     ) -> Result<BackupRecord, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::record_backup(&conn, file_path, size_bytes, status, schema_version)
     }
 
     pub fn check_integrity(&self) -> Result<String, AppError> {
-        let conn = self.conn()?;
+        let conn = self.lock_conn()?;
         repository::check_integrity(&conn)
     }
 

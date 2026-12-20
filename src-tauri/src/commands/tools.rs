@@ -280,7 +280,7 @@ pub async fn run_system_diagnostics(
 ) -> Result<DiagnosticReport, AppError> {
     let db = state.db.clone();
     let vault_status = state.vault.security_status();
-    let telemetry = state.process_monitor.get_self_telemetry();
+    let telemetry = state.process_monitor.self_telemetry();
     let client_id = db.get_preference_value("oauth_client_id").ok().flatten();
     let port = db
         .get_preference_value("oauth_redirect_port")
@@ -298,7 +298,7 @@ pub async fn run_system_diagnostics(
         .config_status(client_id.as_deref(), port, &scopes, &state.vault);
     let launcher_status = state
         .instance_manager
-        .environment_status(&state.process_monitor.get_cached_snapshot());
+        .status(&state.process_monitor.latest_snapshot());
 
     let (integrity, recent_errors) = tauri::async_runtime::spawn_blocking(move || {
         let integ = db.check_integrity().unwrap_or_else(|e| e.to_string());

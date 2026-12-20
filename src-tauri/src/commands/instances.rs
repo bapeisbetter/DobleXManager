@@ -376,7 +376,6 @@ pub async fn list_workspace_profiles(
         .map_err(|err| AppError::Internal(format!("Fallo al listar perfiles de workspace: {}", err)))?
 }
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn create_workspace_profile(
@@ -475,17 +474,13 @@ pub async fn minimize_instance(
     pid: u32,
     start_time_secs: Option<u64>,
 ) -> Result<bool, AppError> {
-    if let Some(expected_start) = start_time_secs {
-        if !state.process_monitor.verify_process_identity(pid, expected_start) {
-            return Err(AppError::Validation(format!(
-                "El PID {} ya no coincide con el proceso original (protección anti-reutilización).",
-                pid
-            )));
-        }
-    }
-    tauri::async_runtime::spawn_blocking(move || crate::modules::win32::minimize_process_window(pid))
-        .await
-        .map_err(|e| AppError::Internal(format!("Error al minimizar ventana: {}", e)))?
+    let monitor = state.process_monitor.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let verified = monitor.verify_process_identity(pid, start_time_secs, None)?;
+        win32::minimize_process_window(verified.pid)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Error al minimizar ventana: {}", e)))?
 }
 
 #[tauri::command]
@@ -494,15 +489,11 @@ pub async fn restore_instance(
     pid: u32,
     start_time_secs: Option<u64>,
 ) -> Result<bool, AppError> {
-    if let Some(expected_start) = start_time_secs {
-        if !state.process_monitor.verify_process_identity(pid, expected_start) {
-            return Err(AppError::Validation(format!(
-                "El PID {} ya no coincide con el proceso original (protección anti-reutilización).",
-                pid
-            )));
-        }
-    }
-    tauri::async_runtime::spawn_blocking(move || crate::modules::win32::restore_process_window(pid))
-        .await
-        .map_err(|e| AppError::Internal(format!("Error al restaurar ventana: {}", e)))?
+    let monitor = state.process_monitor.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let verified = monitor.verify_process_identity(pid, start_time_secs, None)?;
+        win32::restore_process_window(verified.pid)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Error al restaurar ventana: {}", e)))?
 }
