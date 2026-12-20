@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(counts.private_servers, 0);
 
         let prefs = db.get_preferences().expect("preferences query should succeed");
-        assert_eq!(prefs.len(), 4);
+        assert_eq!(prefs.len(), super::migrations::DEFAULT_PREFERENCES.len());
     }
 
     #[test]
